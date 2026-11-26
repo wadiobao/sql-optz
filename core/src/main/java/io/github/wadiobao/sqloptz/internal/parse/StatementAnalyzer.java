@@ -4,20 +4,29 @@ import io.github.wadiobao.sqloptz.api.ColumnRef;
 import io.github.wadiobao.sqloptz.api.Effects;
 import io.github.wadiobao.sqloptz.api.StatementInfo;
 import io.github.wadiobao.sqloptz.api.StatementKind;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import net.sf.jsqlparser.expression.DoubleValue;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.Function;
 import net.sf.jsqlparser.expression.LongValue;
 import net.sf.jsqlparser.expression.StringValue;
 import net.sf.jsqlparser.expression.operators.arithmetic.Concat;
+import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
+import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
+import net.sf.jsqlparser.expression.operators.relational.EqualsTo;
 import net.sf.jsqlparser.expression.operators.relational.LikeExpression;
+import net.sf.jsqlparser.expression.operators.relational.NotEqualsTo;
+import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
@@ -53,9 +62,14 @@ final class StatementAnalyzer {
 
     StatementInfo analyze(Statement s) {
         StatementKind kind = kindOf(s);
+        if (kind == StatementKind.UNKNOWN) {
+            return new StatementInfo(
+                    StatementKind.UNKNOWN, Set.of(), Set.of(), false, false, false, false, false, null,
+                    Effects.UNKNOWN);
+        }
+
         boolean hasWhere = false;
         boolean hasLimit = false;
-
         if (s instanceof PlainSelect ps) {
             hasWhere = ps.getWhere() != null;
             hasLimit = ps.getLimit() != null || ps.getFetch() != null;
@@ -66,6 +80,14 @@ final class StatementAnalyzer {
         }
 
         Metrics metrics = inspect(s);
+        if (metrics == null) {
+            // Fail-closed: if AST inspection failed, mark statement as UNKNOWN so enforcing
+            // GUARD rules block rather than letting an uninspected statement through.
+            return new StatementInfo(
+                    StatementKind.UNKNOWN, Set.of(), Set.of(), false, false, false, false, false, null,
+                    Effects.UNKNOWN);
+        }
+
         return new StatementInfo(
                 kind,
                 metrics.tables,
@@ -74,6 +96,7 @@ final class StatementAnalyzer {
                 hasLimit,
                 metrics.selectsAllColumns,
                 metrics.hasLeadingWildcardLike,
+                metrics.hasUnsafeWrite,
                 metrics.maxOffset,
                 effectsOf(s));
     }
@@ -127,15 +150,12 @@ final class StatementAnalyzer {
     }
 
     private Metrics inspect(Statement s) {
-        if (s instanceof UnsupportedStatement) {
-            return Metrics.EMPTY;
-        }
         try {
             StatementMetricsVisitor visitor = new StatementMetricsVisitor();
             Set<String> tables = visitor.getTables(s);
             return visitor.toMetrics(tables);
         } catch (RuntimeException | StackOverflowError e) {
-            return Metrics.EMPTY;
+            return null;
         }
     }
 
@@ -144,24 +164,35 @@ final class StatementAnalyzer {
             Set<ColumnRef> columns,
             boolean selectsAllColumns,
             boolean hasLeadingWildcardLike,
+            boolean hasUnsafeWrite,
             Long maxOffset) {
-        static final Metrics EMPTY = new Metrics(Set.of(), Set.of(), false, false, null);
     }
 
     /**
-     * Single-pass AST visitor extending {@link TablesNamesFinder} to collect table names, aliases,
-     * column references, wildcard projections, leading-wildcard LIKE patterns, and OFFSET values.
+     * Single-pass AST visitor extending {@link TablesNamesFinder} with lexical alias scoping to
+     * collect table names, column references, wildcard projections, leading-wildcard LIKE
+     * patterns, unsafe writes (missing/tautological WHERE, including in CTEs), and OFFSET values.
      */
     private static final class StatementMetricsVisitor extends TablesNamesFinder<Void> {
 
         private final Set<String> cteNames = new HashSet<>();
-        private final Map<String, String> aliasToTable = new HashMap<>();
-        private final List<RawColumn> rawColumns = new ArrayList<>();
+        private final Deque<Scope> scopes = new ArrayDeque<>();
+        private final Set<ColumnRef> resolvedColumns = new HashSet<>();
         private boolean selectsAllColumns;
         private boolean hasLeadingWildcardLike;
+        private boolean hasUnsafeWrite;
         private Long maxOffset;
 
+        private StatementMetricsVisitor() {
+            scopes.push(new Scope());
+        }
+
         private record RawColumn(String qualifier, String column) {
+        }
+
+        private static final class Scope {
+            final Map<String, String> aliasToTable = new HashMap<>();
+            final List<RawColumn> rawColumns = new ArrayList<>();
         }
 
         @Override
@@ -179,7 +210,7 @@ final class StatementAnalyzer {
                 String normalizedName = normalize(fullName);
                 if (!cteNames.contains(normalizedName) && table.getAlias() != null
                         && table.getAlias().getName() != null) {
-                    aliasToTable.put(normalize(table.getAlias().getName()), fullName);
+                    scopes.peek().aliasToTable.put(normalize(table.getAlias().getName()), fullName);
                 }
             }
             return super.visit(table, context);
@@ -196,7 +227,13 @@ final class StatementAnalyzer {
             }
             recordOffset(plainSelect.getOffset());
             recordLimitOffset(plainSelect.getLimit());
-            return super.visit(plainSelect, context);
+
+            scopes.push(new Scope());
+            try {
+                return super.visit(plainSelect, context);
+            } finally {
+                resolveAndPopScope();
+            }
         }
 
         @Override
@@ -208,36 +245,63 @@ final class StatementAnalyzer {
 
         @Override
         public <S> Void visit(Insert insert, S context) {
-            if (insert.getColumns() != null && insert.getTable() != null) {
-                String tableName = insert.getTable().getFullyQualifiedName();
-                for (Column col : insert.getColumns()) {
-                    if (col != null && col.getColumnName() != null) {
-                        rawColumns.add(new RawColumn(tableName, col.getColumnName()));
+            scopes.push(new Scope());
+            try {
+                if (insert.getColumns() != null && insert.getTable() != null) {
+                    String tableName = insert.getTable().getFullyQualifiedName();
+                    for (Column col : insert.getColumns()) {
+                        if (col != null && col.getColumnName() != null) {
+                            scopes.peek().rawColumns.add(new RawColumn(tableName, col.getColumnName()));
+                        }
                     }
                 }
+                return super.visit(insert, context);
+            } finally {
+                resolveAndPopScope();
             }
-            return super.visit(insert, context);
         }
 
         @Override
         public <S> Void visit(Update update, S context) {
-            String targetTable = update.getTable() != null ? update.getTable().getFullyQualifiedName() : null;
-            if (update.getUpdateSets() != null) {
-                for (UpdateSet set : update.getUpdateSets()) {
-                    if (set.getColumns() != null) {
-                        for (Column col : set.getColumns()) {
-                            if (col != null && col.getColumnName() != null) {
-                                String qualifier = col.getTable() != null && col.getTable().getFullyQualifiedName() != null
-                                        && !col.getTable().getFullyQualifiedName().isBlank()
-                                        ? col.getTable().getFullyQualifiedName()
-                                        : targetTable;
-                                rawColumns.add(new RawColumn(qualifier, col.getColumnName()));
+            if (update.getWhere() == null || isAlwaysTrue(update.getWhere())) {
+                hasUnsafeWrite = true;
+            }
+            scopes.push(new Scope());
+            try {
+                String targetTable = update.getTable() != null ? update.getTable().getFullyQualifiedName() : null;
+                if (update.getUpdateSets() != null) {
+                    for (UpdateSet set : update.getUpdateSets()) {
+                        if (set.getColumns() != null) {
+                            for (Column col : set.getColumns()) {
+                                if (col != null && col.getColumnName() != null) {
+                                    String qualifier = col.getTable() != null
+                                            && col.getTable().getFullyQualifiedName() != null
+                                            && !col.getTable().getFullyQualifiedName().isBlank()
+                                            ? col.getTable().getFullyQualifiedName()
+                                            : targetTable;
+                                    scopes.peek().rawColumns.add(new RawColumn(qualifier, col.getColumnName()));
+                                }
                             }
                         }
                     }
                 }
+                return super.visit(update, context);
+            } finally {
+                resolveAndPopScope();
             }
-            return super.visit(update, context);
+        }
+
+        @Override
+        public <S> Void visit(Delete delete, S context) {
+            if (delete.getWhere() == null || isAlwaysTrue(delete.getWhere())) {
+                hasUnsafeWrite = true;
+            }
+            scopes.push(new Scope());
+            try {
+                return super.visit(delete, context);
+            } finally {
+                resolveAndPopScope();
+            }
         }
 
         @Override
@@ -247,7 +311,7 @@ final class StatementAnalyzer {
                 if (qualifier != null && qualifier.isBlank()) {
                     qualifier = null;
                 }
-                rawColumns.add(new RawColumn(qualifier, column.getColumnName()));
+                scopes.peek().rawColumns.add(new RawColumn(qualifier, column.getColumnName()));
             }
             return super.visit(column, context);
         }
@@ -258,6 +322,45 @@ final class StatementAnalyzer {
                 hasLeadingWildcardLike = true;
             }
             return super.visit(likeExpression, context);
+        }
+
+        private void resolveAndPopScope() {
+            Scope closed = scopes.pop();
+            Scope parent = scopes.peek();
+            for (RawColumn raw : closed.rawColumns) {
+                if (raw.qualifier == null) {
+                    resolvedColumns.add(new ColumnRef(null, raw.column));
+                    continue;
+                }
+                String normQualifier = normalize(raw.qualifier);
+                if (cteNames.contains(normQualifier)) {
+                    continue;
+                }
+                String mapped = lookupAlias(closed, normQualifier);
+                if (mapped != null) {
+                    resolvedColumns.add(new ColumnRef(mapped, raw.column));
+                } else if (parent != null) {
+                    // Defer to enclosing scope (handles correlated subqueries in SELECT list
+                    // visited before the outer FROM clause).
+                    parent.rawColumns.add(raw);
+                } else {
+                    resolvedColumns.add(new ColumnRef(raw.qualifier, raw.column));
+                }
+            }
+        }
+
+        private String lookupAlias(Scope closed, String normQualifier) {
+            String direct = closed.aliasToTable.get(normQualifier);
+            if (direct != null) {
+                return direct;
+            }
+            for (Scope outer : scopes) {
+                String found = outer.aliasToTable.get(normQualifier);
+                if (found != null) {
+                    return found;
+                }
+            }
+            return null;
         }
 
         private void recordOffset(Offset offset) {
@@ -304,22 +407,67 @@ final class StatementAnalyzer {
             return false;
         }
 
-        private Metrics toMetrics(Set<String> tables) {
-            Set<ColumnRef> resolved = new HashSet<>();
-            for (RawColumn raw : rawColumns) {
-                if (raw.qualifier == null) {
-                    resolved.add(new ColumnRef(null, raw.column));
-                    continue;
-                }
-                String normQualifier = normalize(raw.qualifier);
-                if (cteNames.contains(normQualifier)) {
-                    // References a CTE projection rather than a base table column directly.
-                    continue;
-                }
-                String actualTable = aliasToTable.getOrDefault(normQualifier, raw.qualifier);
-                resolved.add(new ColumnRef(actualTable, raw.column));
+        /**
+         * Detects constant always-true WHERE predicates such as {@code 1 = 1}, {@code true},
+         * {@code 1 <> 2}, or {@code cond OR 1 = 1}.
+         */
+        private static boolean isAlwaysTrue(Expression expr) {
+            if (expr == null) {
+                return false;
             }
-            return new Metrics(tables, resolved, selectsAllColumns, hasLeadingWildcardLike, maxOffset);
+            if (expr instanceof ParenthesedExpressionList<?> pel && pel.size() == 1) {
+                return isAlwaysTrue(pel.get(0));
+            }
+            if (expr instanceof Column col && col.getTable() == null
+                    && "true".equalsIgnoreCase(col.getColumnName())) {
+                return true;
+            }
+            if (expr instanceof OrExpression or) {
+                return isAlwaysTrue(or.getLeftExpression()) || isAlwaysTrue(or.getRightExpression());
+            }
+            if (expr instanceof AndExpression and) {
+                return isAlwaysTrue(and.getLeftExpression()) && isAlwaysTrue(and.getRightExpression());
+            }
+            if (expr instanceof EqualsTo eq) {
+                Object left = literalValue(eq.getLeftExpression());
+                Object right = literalValue(eq.getRightExpression());
+                return left != null && Objects.equals(left, right);
+            }
+            if (expr instanceof NotEqualsTo neq) {
+                Object left = literalValue(neq.getLeftExpression());
+                Object right = literalValue(neq.getRightExpression());
+                return left != null && right != null && !Objects.equals(left, right);
+            }
+            return "true".equalsIgnoreCase(expr.toString().trim());
+        }
+
+        private static Object literalValue(Expression expr) {
+            if (expr instanceof ParenthesedExpressionList<?> pel && pel.size() == 1) {
+                return literalValue(pel.get(0));
+            }
+            if (expr instanceof LongValue lv) {
+                return lv.getValue();
+            }
+            if (expr instanceof DoubleValue dv) {
+                return dv.getValue();
+            }
+            if (expr instanceof StringValue sv) {
+                return sv.getValue();
+            }
+            return null;
+        }
+
+        private Metrics toMetrics(Set<String> tables) {
+            while (!scopes.isEmpty()) {
+                resolveAndPopScope();
+            }
+            return new Metrics(
+                    tables,
+                    resolvedColumns,
+                    selectsAllColumns,
+                    hasLeadingWildcardLike,
+                    hasUnsafeWrite,
+                    maxOffset);
         }
 
         private static String normalize(String identifier) {

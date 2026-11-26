@@ -67,7 +67,9 @@ Key behaviours:
 
 ### `GUARD_WRITE_WITHOUT_WHERE` (`order = 100`)
 
-Blocks `UPDATE` and `DELETE` statements that omit a `WHERE` clause.
+Blocks `UPDATE` and `DELETE` statements that omit a `WHERE` clause or use a trivially always-true
+predicate (`WHERE 1 = 1`, `WHERE true`, `WHERE id = 1 OR 1 = 1`), including writes nested inside
+`WITH` CTEs.
 
 | Mode | Behaviour |
 |---|---|

@@ -106,6 +106,29 @@ class TableColumnAllowlistRuleTest {
     }
 
     @Test
+    void scopedAliasesDoNotCollideAcrossUnionOrCorrelatedSubqueries() {
+        TableColumnAllowlistRule rule = TableColumnAllowlistRule.builder()
+                .allowTable("users", "id", "name")
+                .allowTable("orders", "id", "user_id")
+                .build();
+        RuleEngine engine = engine(rule);
+
+        // Same alias 't' in both UNION branches pointing to different tables.
+        assertThat(engine.evaluate(
+                "SELECT t.id FROM users t UNION SELECT t.id FROM orders t").allowed()).isTrue();
+        // 'name' is allowed on users but NOT on orders; sibling alias 't' must not bleed across branches.
+        assertThat(engine.evaluate(
+                "SELECT t.name FROM users t UNION SELECT t.name FROM orders t").allowed()).isFalse();
+        // Correlated subquery referencing outer alias 'u'.
+        assertThat(engine.evaluate(
+                "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)").allowed())
+                .isTrue();
+        assertThat(engine.evaluate(
+                "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.password_hash)")
+                .allowed()).isFalse();
+    }
+
+    @Test
     void doesNotLeakLiteralValuesInViolationMessage() {
         TableColumnAllowlistRule rule = TableColumnAllowlistRule.builder()
                 .allowTable("users", "id", "name")
