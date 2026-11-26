@@ -2,47 +2,39 @@
 
 # sql-optz
 
-SQL guard and lint library for Java & PostgreSQL: blocks unsafe statements fail-closed, flags performance anti-patterns, and integrates cleanly into JDBC / Spring Boot applications.
+SQL guard and lint library for Java & PostgreSQL: blocks unsafe statements fail-closed, flags performance anti-patterns (including index-aware and parameterised queries), and integrates transparently into JDBC and Spring Boot applications.
 
 ## Modules
 
 | Module | Purpose |
 |---|---|
-| `core` | PostgreSQL-dialect JSqlParser wrapper with Caffeine AST cache, fail-closed `RuleEngine`, and built-in `GUARD` / `LINT` rules |
-| `jdbc-proxy` | JDBC `DataSource` / `Connection` / `Statement` proxy and metadata extractor *(Phase 3 — in progress)* |
-| `spring-boot-starter` | Spring Boot auto-configuration via `BeanPostProcessor` *(Phase 3 — planned)* |
+| `core` | PostgreSQL-dialect JSqlParser wrapper with Caffeine summary cache, fail-closed `RuleEngine`, `SchemaMetadata` API, `RulePresets`, and built-in `GUARD` / `LINT` rules |
+| `jdbc-proxy` | `SmartDataSourceProxy` (`DataSource` / `Connection` / `Statement` / `PreparedStatement` / `CallableStatement` / batch) and PostgreSQL `JdbcMetadataExtractor` |
+| `spring-boot-starter` | Spring Boot 3 auto-configuration via `SqlOptzDataSourceBeanPostProcessor` and `sql-optz.*` properties |
 | `testkit` | Shared Testcontainers PostgreSQL fixture for integration tests |
 
-## Quick Start (`core`)
+## Quick Start (Spring Boot)
 
-```java
-SqlParser parser = new SqlParser(ParserConfig.defaults());
-RuleRegistry registry = new RuleRegistry(List.of(
-        new MultiStatementRule(false),
-        new ReadOnlyGuardRule(),
-        new WriteWithoutWhereRule(),
-        TableColumnAllowlistRule.builder()
-                .allowTable("users", "id", "name")
-                .allowTable("orders")
-                .build(),
-        new SelectStarRule(),
-        new LeadingWildcardRule(),
-        new LargeOffsetRule(1000)
-));
+Add `sql-optz-spring-boot-starter` and configure `application.yml`:
 
-RuleEngine engine = new RuleEngine(
-        parser,
-        registry,
-        new ModeResolver(Mode.ENFORCE, Map.of()),
-        Clock.systemUTC(),
-        false
-);
-
-Outcome outcome = engine.evaluate("SELECT id, name FROM users WHERE id = 1");
-if (!outcome.allowed()) {
-    throw outcome.violation(); // SqlGuardViolationException (SQLState SO001/SO002/SO003)
-}
+```yaml
+sql-optz:
+  enabled: true
+  default-mode: SUGGEST       # OFF | OBSERVE | SUGGEST | ENFORCE
+  dry-run: false
+  read-only: false
+  strict-semicolon: false
+  rules:
+    GUARD_MULTI_STATEMENT: ENFORCE
+    GUARD_WRITE_WITHOUT_WHERE: ENFORCE
+  lint:
+    large-offset: 1000
+  metadata:
+    enabled: true
+    cache-ttl: 5m
 ```
+
+Every Spring-managed `DataSource` bean is automatically wrapped with `SmartDataSourceProxy` and paired with a cached `JdbcMetadataExtractor`. Custom `SqlRule` and `SqlGuardListener` beans are picked up automatically.
 
 ## Built-in Rules
 
@@ -51,25 +43,41 @@ if (!outcome.allowed()) {
 | `GUARD_MULTI_STATEMENT` | `GUARD` | `ERROR` | Blocks multi-statement SQL (optional strict semicolon mode) |
 | `GUARD_READ_ONLY` | `GUARD` | `ERROR` | Blocks DML, DDL, session/tx control, opaque statements, and non-allowlisted functions |
 | `GUARD_TABLE_COLUMN_ALLOWLIST` | `GUARD` | `ERROR` | Restricts access to allow-listed tables and per-table columns |
-| `GUARD_WRITE_WITHOUT_WHERE` | `GUARD` | `ERROR` | Blocks `UPDATE`/`DELETE` without `WHERE` |
+| `GUARD_WRITE_WITHOUT_WHERE` | `GUARD` | `ERROR` | Blocks `UPDATE`/`DELETE` without `WHERE` or with tautologies (`1 = 1`, `true`), including in CTEs |
 | `LINT_SELECT_STAR` | `LINT` | `INFO` | Flags `SELECT *` and `SELECT table.*` (ignores `COUNT(*)`) |
-| `LINT_LEADING_WILDCARD` | `LINT` | `WARN` | Flags `LIKE`/`ILIKE` patterns starting with `%` |
-| `LINT_LARGE_OFFSET` | `LINT` | `WARN` | Flags literal `OFFSET` above threshold (default `1000`) |
+| `LINT_LEADING_WILDCARD` | `LINT` | `WARN` | Flags `LIKE`/`ILIKE` patterns starting with `%` (literal and `PreparedStatement` `?`) |
+| `LINT_LARGE_OFFSET` | `LINT` | `WARN` | Flags `OFFSET` above threshold (default `1000`, literal and `PreparedStatement` `?`) |
+| `LINT_FUNCTION_ON_INDEXED_COLUMN` | `LINT` | `WARN` | Flags functions wrapping B-tree leading indexed columns (respects PostgreSQL expression indexes) |
 
 See [docs/rules.md](docs/rules.md) for rule details and [docs/limitations.md](docs/limitations.md) for security boundaries.
+
+## Comparison with `datasource-proxy` and `p6spy`
+
+| Capability | `sql-optz` | `datasource-proxy` | `p6spy` |
+|---|---|---|---|
+| **Primary goal** | Fail-closed SQL security guard + PostgreSQL performance lint | JDBC execution listener / logging & tracing | Transparent SQL logging & timing |
+| **Fail-closed blocking before DB** | Yes (`SqlGuardViolationException`, SQLState `SO001`–`SO003`) | Manual via custom listener | No (logging-focused) |
+| **PostgreSQL AST & effect analysis** | Built-in (JSqlParser + Caffeine summary cache) | None | None |
+| **Schema & expression-index aware lint** | Built-in (`JdbcMetadataExtractor` + `pg_catalog`) | None | None |
+| **Literal-safe logging & `ParamHints`** | Never logs SQL literals; inspects `?` safely | Logs bound parameters if configured | Logs bound parameters |
+| **Spring Boot auto-configuration** | Built-in `BeanPostProcessor` starter | Via third-party starter | Via third-party starter / JDBC URL driver |
 
 ## Build & Test
 
 Requires Java 17+:
 
 ```bash
-./mvnw -B -pl core test
+# Unit tests (no Docker required)
+./mvnw -B test
+
+# Full verification including PostgreSQL Testcontainers integration tests
+./mvnw -B verify
 ```
 
 ## Roadmap Progress
 
-- [x] **Phase 1**: Multi-module Maven setup, JSqlParser + Caffeine AST cache, fail-closed `RuleEngine`, Testcontainers + GitHub Actions CI
+- [x] **Phase 1**: Multi-module Maven setup, JSqlParser + Caffeine cache, fail-closed `RuleEngine`, Testcontainers + GitHub Actions CI
 - [x] **Phase 2**: Read-only guard, multi-statement guard, `UPDATE`/`DELETE` without `WHERE`, table/column allow-list, basic lint rules (`SELECT *`, `LIKE '%x'`, large `OFFSET`), bypass test suite & security docs
-- [ ] **Phase 3**: JDBC `MetadataExtractor`, index-aware rules, `SmartDataSourceProxy`, Spring Boot starter
+- [x] **Phase 3**: `SchemaMetadata` + PostgreSQL `JdbcMetadataExtractor`, `LINT_FUNCTION_ON_INDEXED_COLUMN`, `ParamHints`, `SmartDataSourceProxy`, Spring Boot starter & comparison table
 - [ ] **Phase 4**: Async `EXPLAIN (FORMAT JSON)` analyzer & Micrometer metrics
 - [ ] **Phase 5**: Safe SQL rewrite, differential/property/mutation tests, JMH benchmarks, fintech rule pack, release

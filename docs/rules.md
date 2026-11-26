@@ -90,4 +90,14 @@ Flags `LIKE`, `ILIKE`, `NOT LIKE`, and `NOT ILIKE` expressions whose pattern sta
 
 ### `LINT_LARGE_OFFSET` (`order = 120`, `Severity.WARN`)
 
-Flags literal `OFFSET` clauses exceeding the configured threshold (default: `1000`, configurable via `new LargeOffsetRule(maxOffset)`), recommending keyset (cursor-based) pagination instead.
+Flags literal or bound-parameter (`OFFSET ?`) clauses exceeding the configured threshold
+(default: `1000`, configurable via `new LargeOffsetRule(maxOffset)`), recommending keyset
+(cursor-based) pagination instead.
+
+### `LINT_FUNCTION_ON_INDEXED_COLUMN` (`order = 130`, `Severity.WARN`)
+
+Flags functions wrapping a column in `WHERE` or `JOIN ON` predicates (for example
+`WHERE LOWER(email) = ?` or `WHERE EXTRACT(YEAR FROM created_at) = 2026`) when that column is
+the leading column of a B-tree index on the table. Skips reporting if the table already defines
+a matching PostgreSQL functional/expression index. Requires `SchemaMetadata` (automatically
+supplied by `JdbcMetadataExtractor` in `jdbc-proxy` and `spring-boot-starter`).
