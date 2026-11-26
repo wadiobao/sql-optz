@@ -2,7 +2,6 @@ package io.github.wadiobao.sqloptz.engine;
 
 import io.github.wadiobao.sqloptz.api.*;
 import io.github.wadiobao.sqloptz.api.SqlGuardViolationException.Reason;
-import io.github.wadiobao.sqloptz.internal.parse.ParsedSql;
 import io.github.wadiobao.sqloptz.internal.parse.SqlParser;
 
 import java.time.Clock;
@@ -90,8 +89,7 @@ public final class RuleEngine {
     }
 
     private Outcome doEvaluate(String sql, String id, List<Finding> findings) {
-        ParsedSql parsed = parser.parse(sql);
-        SqlStatementInfo info = parsed.info();
+        SqlStatementInfo info = parser.parse(sql);
 
         if (!analysable(info)) {
             return unanalysable(info, id, findings);

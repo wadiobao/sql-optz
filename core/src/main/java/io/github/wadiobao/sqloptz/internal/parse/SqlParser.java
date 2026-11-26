@@ -19,47 +19,32 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 
 /**
- * Parses SQL text with JSqlParser and caches the outcome.
+ * Parses SQL text with JSqlParser and caches the immutable {@link SqlStatementInfo} summary.
  *
  * <h2>Guarantees</h2>
  * <ul>
- * <li><b>Never throws.</b> Every failure is reported through
- * {@link ParseStatus}.</li>
- * <li><b>All or nothing.</b> A text is reported as {@link ParseStatus#OK} only
- * when every
- * statement in it was parsed. Partial results are never returned, because
- * skipping the
- * part that failed would let an unanalysed statement through.</li>
- * <li><b>Bounded.</b> Input length, parse time and cache size are all limited
- * by
- * {@link ParserConfig}.</li>
- * <li><b>Thread-safe.</b> Concurrent calls with the same text parse it
- * once.</li>
+ * <li><b>Never throws.</b> Every failure is reported through {@link ParseStatus}.</li>
+ * <li><b>All or nothing.</b> A text is reported as {@link ParseStatus#OK} only when every
+ * statement in it was parsed. Partial results are never returned, because skipping the part that
+ * failed would let an unanalysed statement through.</li>
+ * <li><b>Bounded.</b> Input length, parse time and cache size are all limited by
+ * {@link ParserConfig}. Only the lightweight immutable summary is cached; JSqlParser AST nodes
+ * are discarded immediately after analysis to keep heap usage low.</li>
+ * <li><b>Thread-safe.</b> Concurrent calls with the same text parse it once.</li>
  * </ul>
  *
- * <h2>The cached syntax tree is shared and read-only</h2>
- * The {@link ParsedSql#ast()} returned for a text is the same object for every
- * caller. Callers
- * must only read it. Anything that needs to change a statement must parse its
- * own copy.
+ * <p>Failures are cached as well, so a statement that cannot be parsed is not parsed again on
+ * every call. Texts that are empty or longer than the configured limit are rejected without being
+ * cached.
  *
- * <p>
- * Failures are cached as well, so a statement that cannot be parsed is not
- * parsed again on
- * every call. Texts that are empty or longer than the configured limit are
- * rejected without
- * being cached.
- *
- * <p>
- * The messages in failed results never contain the SQL text, because it may
- * hold sensitive
+ * <p>The messages in failed results never contain the SQL text, because it may hold sensitive
  * data.
  */
 public final class SqlParser {
 
     private final ParserConfig config;
     private final StatementAnalyzer analyzer;
-    private final Cache<String, ParsedSql> cache;
+    private final Cache<String, SqlStatementInfo> cache;
 
     /**
      * Creates a parser with the given limits.
@@ -72,8 +57,7 @@ public final class SqlParser {
     }
 
     /**
-     * Creates a parser with a controllable clock and executor, so that tests can
-     * check cache
+     * Creates a parser with a controllable clock and executor, so that tests can check cache
      * expiry and eviction deterministically.
      */
     SqlParser(ParserConfig config, Ticker ticker, Executor executor) {
@@ -81,7 +65,7 @@ public final class SqlParser {
         this.analyzer = new StatementAnalyzer(config.pureFunctions());
         this.cache = Caffeine.newBuilder()
                 .maximumWeight(config.cacheMaxWeight())
-                .weigher((String sql, ParsedSql parsed) -> Math.max(1, sql.length()))
+                .weigher((String sql, SqlStatementInfo info) -> Math.max(1, sql.length()))
                 .expireAfterAccess(config.cacheExpireAfterAccess())
                 .ticker(ticker)
                 .executor(executor)
@@ -93,20 +77,17 @@ public final class SqlParser {
      * Parses a SQL text, using the cache when the same text was parsed before.
      *
      * @param sql the text to parse; may be {@code null}
-     * @return the outcome; never {@code null}. The syntax tree inside it is shared
-     *         and must
-     *         not be modified
+     * @return the immutable summary; never {@code null}
      */
-    public ParsedSql parse(String sql) {
+    public SqlStatementInfo parse(String sql) {
         if (sql == null || sql.isBlank()) {
-            return ParsedSql.failed(ParseStatus.FAILED, "empty sql");
+            return SqlStatementInfo.failed(ParseStatus.FAILED, "empty sql");
         }
         if (sql.length() > config.maxSqlLength()) {
-            return ParsedSql.failed(ParseStatus.TOO_LONG,
+            return SqlStatementInfo.failed(ParseStatus.TOO_LONG,
                     "sql longer than " + config.maxSqlLength() + " characters");
         }
-        // Caffeine runs the loader at most once per key, even with many concurrent
-        // callers.
+        // Caffeine runs the loader at most once per key, even with many concurrent callers.
         return cache.get(sql, this::parseUncached);
     }
 
@@ -120,10 +101,9 @@ public final class SqlParser {
     }
 
     /**
-     * Returns the cache itself so that metrics can be attached; not part of any
-     * contract.
+     * Returns the cache itself so that metrics can be attached; not part of any contract.
      */
-    Cache<String, ParsedSql> cache() {
+    Cache<String, SqlStatementInfo> cache() {
         return cache;
     }
 
@@ -132,7 +112,7 @@ public final class SqlParser {
         cache.cleanUp();
     }
 
-    private ParsedSql parseUncached(String sql) {
+    private SqlStatementInfo parseUncached(String sql) {
         long budgetNanos = config.parseTimeout().toNanos();
         long start = System.nanoTime();
         try {
@@ -145,14 +125,14 @@ public final class SqlParser {
                 // attempt gets whatever is left of the same time budget.
                 long remaining = budgetNanos - (System.nanoTime() - start);
                 if (remaining <= 0) {
-                    return ParsedSql.failed(ParseStatus.TIMEOUT, "parsing exceeded the time limit");
+                    return SqlStatementInfo.failed(ParseStatus.TIMEOUT, "parsing exceeded the time limit");
                 }
                 statements = parseStatements(sql, true, remaining);
             }
-            return toParsed(statements, sql);
+            return toStatementInfo(statements, sql);
         } catch (Exception | StackOverflowError e) {
             boolean timedOut = System.nanoTime() - start >= budgetNanos;
-            return ParsedSql.failed(timedOut ? ParseStatus.TIMEOUT : ParseStatus.FAILED, shortMessage(e));
+            return SqlStatementInfo.failed(timedOut ? ParseStatus.TIMEOUT : ParseStatus.FAILED, shortMessage(e));
         }
     }
 
@@ -164,27 +144,23 @@ public final class SqlParser {
                 .withUnsupportedStatements() // keep unknown statements as raw text instead of failing
                 .withAllowComplexParsing(complex) // slower, accepts deeply nested expressions
                 .withTimeOut(timeoutMillis));
-        // Deliberately NOT using withErrorRecovery(): it skips statements that fail to
-        // parse.
+        // Deliberately NOT using withErrorRecovery(): it skips statements that fail to parse.
     }
 
-    private ParsedSql toParsed(Statements statements, String sql) {
+    private SqlStatementInfo toStatementInfo(Statements statements, String sql) {
         if (statements == null || statements.size() == 0) {
-            return ParsedSql.failed(ParseStatus.FAILED, "no statement parsed");
+            return SqlStatementInfo.failed(ParseStatus.FAILED, "no statement parsed");
         }
-        List<Statement> ast = new ArrayList<>();
-        List<StatementInfo> infos = new ArrayList<>();
+        List<StatementInfo> infos = new ArrayList<>(statements.size());
         for (int i = 0; i < statements.size(); i++) {
             Statement statement = statements.get(i);
             if (statement == null) {
                 // A hole means part of the text was skipped. Never report that as success.
-                return ParsedSql.failed(ParseStatus.FAILED, "statement " + i + " could not be parsed");
+                return SqlStatementInfo.failed(ParseStatus.FAILED, "statement " + i + " could not be parsed");
             }
-            ast.add(statement);
             infos.add(analyzer.analyze(statement));
         }
-        return new ParsedSql(
-                new SqlStatementInfo(ParseStatus.OK, infos, null, hasInteriorSemicolon(sql)), ast);
+        return new SqlStatementInfo(ParseStatus.OK, infos, null, hasInteriorSemicolon(sql));
     }
 
     /** True if a semicolon appears anywhere except as the last non-blank character. */
@@ -200,8 +176,7 @@ public final class SqlParser {
     }
 
     /**
-     * First line of the message, truncated. Parser messages may quote the SQL, so
-     * keep them short.
+     * First line of the message, truncated. Parser messages may quote the SQL, so keep them short.
      */
     private static String shortMessage(Throwable e) {
         String message = e.getMessage();
