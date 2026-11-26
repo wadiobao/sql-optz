@@ -1,5 +1,6 @@
 package io.github.wadiobao.sqloptz.rule.lint;
 
+import io.github.wadiobao.sqloptz.api.ParamHints;
 import io.github.wadiobao.sqloptz.api.RuleCategory;
 import io.github.wadiobao.sqloptz.api.RuleContext;
 import io.github.wadiobao.sqloptz.api.RuleResult;
@@ -8,7 +9,8 @@ import io.github.wadiobao.sqloptz.api.SqlRule;
 import io.github.wadiobao.sqloptz.api.StatementInfo;
 
 /**
- * Advises against deep pagination using a large {@code OFFSET}.
+ * Advises against deep pagination using a large {@code OFFSET}, supporting both literal offsets
+ * and bound {@link java.sql.PreparedStatement} parameters via {@link ParamHints}.
  *
  * <p>PostgreSQL must still scan and discard all skipped rows before returning the requested page,
  * causing latency and I/O to grow linearly with the offset value.
@@ -30,7 +32,7 @@ public final class LargeOffsetRule implements SqlRule {
     }
 
     /**
-     * Creates a rule that reports whenever a literal {@code OFFSET} exceeds {@code maxOffset}.
+     * Creates a rule that reports whenever an {@code OFFSET} exceeds {@code maxOffset}.
      *
      * @param maxOffset maximum allowed offset; must be {@code >= 0}
      * @throws IllegalArgumentException if {@code maxOffset < 0}
@@ -68,9 +70,19 @@ public final class LargeOffsetRule implements SqlRule {
 
     @Override
     public RuleResult detect(RuleContext context) {
+        ParamHints hints = context.paramHints();
         for (StatementInfo statement : context.info().statements()) {
-            Long offset = statement.maxOffset();
-            if (offset != null && offset > maxOffset) {
+            boolean exceeded = statement.maxOffset() != null && statement.maxOffset() > maxOffset;
+            if (!exceeded && !statement.offsetParamIndexes().isEmpty()) {
+                for (Integer idx : statement.offsetParamIndexes()) {
+                    Long bound = hints.numericValue(idx);
+                    if (bound != null && bound > maxOffset) {
+                        exceeded = true;
+                        break;
+                    }
+                }
+            }
+            if (exceeded) {
                 return RuleResult.report(
                         Severity.WARN,
                         "OFFSET exceeds the recommended threshold of " + maxOffset + " rows",

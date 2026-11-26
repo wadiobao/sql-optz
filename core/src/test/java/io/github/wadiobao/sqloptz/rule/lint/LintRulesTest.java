@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.wadiobao.sqloptz.api.Finding;
 import io.github.wadiobao.sqloptz.api.Mode;
+import io.github.wadiobao.sqloptz.api.ParamHints;
 import io.github.wadiobao.sqloptz.api.Severity;
 import io.github.wadiobao.sqloptz.api.SqlRule;
 import io.github.wadiobao.sqloptz.engine.ModeResolver;
@@ -170,6 +171,24 @@ class LintRulesTest {
     }
 
     // ---- Mode semantics ----
+
+    @Test
+    void paramHintsTriggerLeadingWildcardAndLargeOffsetOnPreparedStatements() {
+        RuleEngine engine = engine(Mode.SUGGEST, new LeadingWildcardRule(), new LargeOffsetRule(100));
+        String sql = "SELECT id FROM users WHERE email LIKE ? ORDER BY id LIMIT ? OFFSET ?";
+
+        // Parameter 1 is leading wildcard, parameter 3 is OFFSET = 500 (> 100)
+        ParamHints badHints = new ParamHints(java.util.Set.of(1), Map.of(2, 20L, 3, 500L));
+        Outcome flagged = engine.evaluate(sql, badHints);
+        assertThat(flagged.allowed()).isTrue();
+        assertThat(flagged.findings())
+                .extracting(Finding::ruleId)
+                .containsExactlyInAnyOrder("LINT_LEADING_WILDCARD", "LINT_LARGE_OFFSET");
+
+        // Safe parameters
+        ParamHints safeHints = new ParamHints(java.util.Set.of(), Map.of(2, 20L, 3, 50L));
+        assertThat(engine.evaluate(sql, safeHints).findings()).isEmpty();
+    }
 
     @Test
     void lintRulesAreAdvisoryEvenInEnforceModeAndOmitSuggestionsInObserveMode() {
