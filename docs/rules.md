@@ -1,24 +1,91 @@
-# Rules
+# Built-in Rules
 
-## GUARD_READ_ONLY
+`sql-optz` separates rules into two categories:
 
-Blocks anything that is not provably a plain read: data and schema changes, session and
-transaction control, locks, statements whose effect is unknown (CALL, EXECUTE, DO, EXPLAIN),
-and functions that are not on the allow-list.
+- **`GUARD`** — Security rules. In `ENFORCE` mode they block violating statements with `SqlGuardViolationException` (SQLState `SO001`). Unparseable statements or rule errors fail **closed** (`SO002` / `SO003`).
+- **`LINT`** — Performance and style rules. Advisory only; they emit findings (`INFO` / `WARN`) and never block execution. Unparseable statements fail **open**.
+
+All rules run in ascending `order()` within their category and never include SQL literal values in messages.
+
+---
+
+## Guard Rules
+
+### `GUARD_MULTI_STATEMENT` (`order = 10`)
+
+Blocks SQL texts containing more than one statement.
+
+- **Default mode**: Uses JSqlParser's PostgreSQL lexer/parser to count statements (`SELECT 'a;b'` and `SELECT 1 /* ; */` are allowed).
+- **Strict mode (`new MultiStatementRule(true)`)**: Also blocks any semicolon appearing before the final non-whitespace character, eliminating parser-vs-database disagreement risks.
 
 | Mode | Behaviour |
 |---|---|
-| OBSERVE / SUGGEST | Reports an ERROR finding; the statement runs |
-| ENFORCE | Blocks with SQLState SO001 |
+| `OBSERVE` | Emits `ERROR` finding (no suggestion); statement runs |
+| `SUGGEST` | Emits `ERROR` finding with suggestion; statement runs |
+| `ENFORCE` | Throws `SqlGuardViolationException` (`SO001`) |
 
-Not a substitute for a database role without write privileges.
+### `GUARD_READ_ONLY` (`order = 20`)
 
-## GUARD_MULTI_STATEMENT
+Allows only statements provably limited to reading data. Blocks:
 
-Blocks texts with more than one statement. Strict mode also blocks any semicolon before the
-end of the text, which does not depend on the parser agreeing with the database.
+- DML (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `SELECT ... INTO`, data-modifying CTEs such as `WITH d AS (DELETE ... RETURNING *) SELECT ...`)
+- DDL (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`)
+- Session & transaction control (`SET`, `RESET`, `BEGIN`, `COMMIT`, `ROLLBACK`, `LOCK`, `SELECT ... FOR UPDATE`)
+- Opaque / unknown-effect statements (`CALL`, `EXECUTE`, `DO`, `EXPLAIN`, unsupported syntax)
+- Any function not on the pure-function allow-list (blocks `pg_sleep`, `nextval`, `setval`, `pg_read_file`, `lo_import`, `dblink`, etc. by default)
+
+Custom harmless functions can be added via `ParserConfig.defaults().withPureFunctions(...)`.
 
 | Mode | Behaviour |
 |---|---|
-| OBSERVE / SUGGEST | Reports an ERROR finding; the statements run |
-| ENFORCE | Blocks with SQLState SO001 |
+| `OBSERVE` / `SUGGEST` | Emits `ERROR` finding; statement runs |
+| `ENFORCE` | Throws `SqlGuardViolationException` (`SO001`) |
+
+> Not a substitute for a database role without write privileges. See [limitations.md](limitations.md).
+
+### `GUARD_TABLE_COLUMN_ALLOWLIST` (`order = 30`)
+
+Restricts statements to an explicit allow-list of tables and, optionally, per-table columns.
+
+```java
+TableColumnAllowlistRule rule = TableColumnAllowlistRule.builder()
+        .allowTable("users", "id", "name")   // table + strict column allow-list
+        .allowTable("orders")                 // table allowed, all columns permitted
+        .build();
+```
+
+Key behaviours:
+- Identifiers are matched case-insensitively after stripping surrounding double quotes per dot-separated segment (`"Public"."Users"` matches `public.users`).
+- Schema-qualified names must match explicitly so `pg_catalog.users` cannot bypass an unqualified `users` entry.
+- Table aliases (`SELECT u.password_hash FROM users u`) and nested subqueries/CTEs are resolved to their underlying table.
+- When any referenced table has a column allow-list, wildcard projections (`SELECT *`, `SELECT u.*`) and ambiguous unqualified columns across multiple tables are blocked fail-closed.
+
+| Mode | Behaviour |
+|---|---|
+| `OBSERVE` / `SUGGEST` | Emits `ERROR` finding; statement runs |
+| `ENFORCE` | Throws `SqlGuardViolationException` (`SO001`) |
+
+### `GUARD_WRITE_WITHOUT_WHERE` (`order = 100`)
+
+Blocks `UPDATE` and `DELETE` statements that omit a `WHERE` clause.
+
+| Mode | Behaviour |
+|---|---|
+| `OBSERVE` / `SUGGEST` | Emits `ERROR` finding; statement runs |
+| `ENFORCE` | Throws `SqlGuardViolationException` (`SO001`) |
+
+---
+
+## Lint Rules
+
+### `LINT_SELECT_STAR` (`order = 100`, `Severity.INFO`)
+
+Flags `SELECT *` and `SELECT table.*` projections (including inside CTEs, subqueries, and `UNION` branches). Aggregate wildcards such as `COUNT(*)` are allowed.
+
+### `LINT_LEADING_WILDCARD` (`order = 110`, `Severity.WARN`)
+
+Flags `LIKE`, `ILIKE`, `NOT LIKE`, and `NOT ILIKE` expressions whose pattern starts with `%` (including `'%' || expr` and `concat('%', expr)`), which prevent PostgreSQL from using a standard B-tree index.
+
+### `LINT_LARGE_OFFSET` (`order = 120`, `Severity.WARN`)
+
+Flags literal `OFFSET` clauses exceeding the configured threshold (default: `1000`, configurable via `new LargeOffsetRule(maxOffset)`), recommending keyset (cursor-based) pagination instead.
