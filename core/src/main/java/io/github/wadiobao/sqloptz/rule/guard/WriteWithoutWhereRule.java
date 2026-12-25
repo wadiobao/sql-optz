@@ -1,15 +1,19 @@
 package io.github.wadiobao.sqloptz.rule.guard;
 
-import io.github.wadiobao.sqloptz.api.*;
+import io.github.wadiobao.sqloptz.api.Mode;
+import io.github.wadiobao.sqloptz.api.RuleCategory;
+import io.github.wadiobao.sqloptz.api.RuleContext;
+import io.github.wadiobao.sqloptz.api.RuleResult;
+import io.github.wadiobao.sqloptz.api.SqlRule;
+import io.github.wadiobao.sqloptz.api.StatementInfo;
+import io.github.wadiobao.sqloptz.api.StatementKind;
 
 /**
- * Blocks {@code UPDATE} and {@code DELETE} statements that have no
- * {@code WHERE} clause, since
- * they would affect every row of the table.
+ * Blocks {@code UPDATE} and {@code DELETE} statements that have no {@code WHERE} clause or use a
+ * trivially always-true predicate (such as {@code WHERE 1 = 1} or {@code WHERE true}), including
+ * writes nested inside {@code WITH} CTEs.
  *
- * <p>
- * This is a guard rule: when running in {@link Mode#ENFORCE}, statements that
- * cannot be
+ * <p>This is a guard rule: when running in {@link Mode#ENFORCE}, statements that cannot be
  * analysed are blocked too.
  *
  * @since 0.1.0
@@ -30,10 +34,10 @@ public final class WriteWithoutWhereRule implements SqlRule {
     public RuleResult detect(RuleContext context) {
         for (StatementInfo s : context.info().statements()) {
             boolean write = s.kind() == StatementKind.UPDATE || s.kind() == StatementKind.DELETE;
-            if (write && !s.hasWhere()) {
+            if (s.hasUnsafeWrite() || (write && !s.hasWhere())) {
                 return RuleResult.block(
-                        s.kind() + " without a WHERE clause would affect every row",
-                        "Add a WHERE clause, or run the statement outside the guarded connection");
+                        "UPDATE or DELETE without an effective WHERE clause would affect every row",
+                        "Add a selective WHERE clause, or run the statement outside the guarded connection");
             }
         }
         return RuleResult.pass();

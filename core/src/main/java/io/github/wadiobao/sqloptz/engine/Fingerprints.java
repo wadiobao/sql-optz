@@ -15,12 +15,12 @@ import java.util.HexFormat;
  * statements that
  * parse.
  */
-final class Fingerprints {
+public final class Fingerprints {
 
     private Fingerprints() {
     }
 
-    static String hash(String sql) {
+    public static String hash(String sql) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(sql.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest, 0, 6);

@@ -12,6 +12,7 @@
 
   <artifactId>sql-optz-jdbc-proxy</artifactId>
   <name>sql-optz jdbc-proxy</name>
+  <description>JDBC DataSource proxy, PostgreSQL metadata extractor, and asynchronous EXPLAIN (FORMAT JSON) analyzer.</description>
 
   <dependencies>
     <dependency>

@@ -12,6 +12,7 @@
 
   <artifactId>sql-optz-spring-boot-starter</artifactId>
   <name>sql-optz spring-boot-starter</name>
+  <description>Spring Boot 3 auto-configuration for sql-optz DataSource proxying, rules, EXPLAIN analysis, and Micrometer metrics.</description>
 
   <dependencies>
     <dependency>
@@ -25,6 +26,11 @@
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-configuration-processor</artifactId>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-core</artifactId>
       <optional>true</optional>
     </dependency>
 

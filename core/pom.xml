@@ -12,10 +12,11 @@
 
   <artifactId>sql-optz-core</artifactId>
   <name>sql-optz core</name>
+  <description>Core PostgreSQL SQL parser, fail-closed rule engine, built-in guard/lint/fintech rules, and safe SQL rewriter.</description>
 
   <dependencies>
     <dependency>
-      <groupId>com.github.jsqlparser</groupId>
+      <groupId>com.manticore-projects.jsqlformatter</groupId>
       <artifactId>jsqlparser</artifactId>
     </dependency>
     <dependency>

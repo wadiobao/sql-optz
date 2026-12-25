@@ -2,7 +2,7 @@ package io.github.wadiobao.sqloptz.engine;
 
 import io.github.wadiobao.sqloptz.api.*;
 import io.github.wadiobao.sqloptz.api.SqlGuardViolationException.Reason;
-import io.github.wadiobao.sqloptz.internal.parse.ParsedSql;
+import io.github.wadiobao.sqloptz.api.metadata.SchemaMetadata;
 import io.github.wadiobao.sqloptz.internal.parse.SqlParser;
 
 import java.time.Clock;
@@ -51,53 +51,102 @@ public final class RuleEngine {
     private final ModeResolver modes;
     private final Clock clock;
     private final boolean dryRun;
+    private final SchemaMetadata schemaMetadata;
+    private final EvaluationMetrics evaluationMetrics;
 
     /**
-     * Creates an engine.
-     *
-     * @param parser   parses and caches SQL texts
-     * @param registry the rules to run
-     * @param modes    decides the mode of each rule
-     * @param clock    source of timestamps for findings
-     * @param dryRun   if {@code true}, report what would be blocked without
-     *                 blocking it
+     * Creates an engine without database schema metadata.
      */
     public RuleEngine(SqlParser parser, RuleRegistry registry, ModeResolver modes, Clock clock, boolean dryRun) {
+        this(parser, registry, modes, clock, dryRun, SchemaMetadata.EMPTY, EvaluationMetrics.NOOP);
+    }
+
+    /**
+     * Creates an engine with optional database schema metadata for metadata-aware rules.
+     */
+    public RuleEngine(
+            SqlParser parser,
+            RuleRegistry registry,
+            ModeResolver modes,
+            Clock clock,
+            boolean dryRun,
+            SchemaMetadata schemaMetadata) {
+        this(parser, registry, modes, clock, dryRun, schemaMetadata, EvaluationMetrics.NOOP);
+    }
+
+    /**
+     * Creates an engine with optional schema metadata and evaluation metrics callback.
+     *
+     * @param parser            parses and caches SQL texts
+     * @param registry          the rules to run
+     * @param modes             decides the mode of each rule
+     * @param clock             source of timestamps for findings
+     * @param dryRun            if {@code true}, report what would be blocked without blocking it
+     * @param schemaMetadata    read-only schema metadata lookup; never {@code null}
+     * @param evaluationMetrics optional evaluation metrics callback; {@code null} treated as no-op
+     */
+    public RuleEngine(
+            SqlParser parser,
+            RuleRegistry registry,
+            ModeResolver modes,
+            Clock clock,
+            boolean dryRun,
+            SchemaMetadata schemaMetadata,
+            EvaluationMetrics evaluationMetrics) {
         this.parser = Objects.requireNonNull(parser, "parser");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.modes = Objects.requireNonNull(modes, "modes");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.dryRun = dryRun;
+        this.schemaMetadata = Objects.requireNonNull(schemaMetadata, "schemaMetadata");
+        this.evaluationMetrics = evaluationMetrics == null ? EvaluationMetrics.NOOP : evaluationMetrics;
     }
 
     /**
-     * Analyses a SQL text. Never throws; an unexpected failure is handled by the
-     * same
-     * fail-closed policy.
+     * Analyses a SQL text without bound parameter hints.
      *
      * @param sql the text about to be sent to the database; may be {@code null}
-     * @return the findings and, if the statement must not run, the exception to
-     *         throw
+     * @return the findings and, if the statement must not run, the exception to throw
      */
     public Outcome evaluate(String sql) {
-        String id = Fingerprints.hash(sql == null ? "" : sql);
-        List<Finding> findings = new ArrayList<>();
-        try {
-            return doEvaluate(sql, id, findings);
-        } catch (RuntimeException e) {
-            return failure(findings, id, "internal error while analysing the statement");
-        }
+        return evaluate(sql, ParamHints.EMPTY);
     }
 
-    private Outcome doEvaluate(String sql, String id, List<Finding> findings) {
-        ParsedSql parsed = parser.parse(sql);
-        SqlStatementInfo info = parsed.info();
+    /**
+     * Analyses a SQL text together with optional literal-free parameter hints from a
+     * {@link java.sql.PreparedStatement}. Never throws; an unexpected failure is handled by the
+     * same fail-closed policy.
+     *
+     * @param sql        the text about to be sent to the database; may be {@code null}
+     * @param paramHints literal-free hints about bound parameters; {@code null} treated as empty
+     * @return the findings and, if the statement must not run, the exception to throw
+     */
+    public Outcome evaluate(String sql, ParamHints paramHints) {
+        String id = Fingerprints.hash(sql == null ? "" : sql);
+        ParamHints hints = paramHints == null ? ParamHints.EMPTY : paramHints;
+        List<Finding> findings = new ArrayList<>();
+        Outcome outcome;
+        try {
+            outcome = doEvaluate(sql, id, hints, findings);
+        } catch (RuntimeException e) {
+            outcome = failure(findings, id, "internal error while analysing the statement");
+        }
+        try {
+            evaluationMetrics.recordEvaluation(outcome.allowed());
+        } catch (RuntimeException ignored) {
+            // Metrics failures must never interfere with evaluation outcomes.
+        }
+        return outcome;
+    }
+
+    private Outcome doEvaluate(String sql, String id, ParamHints paramHints, List<Finding> findings) {
+        SqlStatementInfo info = parser.parse(sql);
 
         if (!analysable(info)) {
             return unanalysable(info, id, findings);
         }
 
-        RuleContext context = new RuleContext(info, id);
+        RuleContext context = new RuleContext(info, id, schemaMetadata, paramHints);
         for (SqlRule rule : registry.rules()) {
             Mode mode = modes.modeOf(rule);
             if (mode == Mode.OFF) {
