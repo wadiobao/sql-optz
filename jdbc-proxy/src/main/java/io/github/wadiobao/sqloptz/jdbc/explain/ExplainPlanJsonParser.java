@@ -69,11 +69,14 @@ public final class ExplainPlanJsonParser {
         return new PlanNode(nodeType, relationName, planRows, totalCost, children);
     }
 
-    /** Minimal RFC 8259 recursive-descent JSON reader. */
+    /** Minimal RFC 8259 recursive-descent JSON reader with nesting depth protection. */
     private static final class MiniJsonReader {
+
+        private static final int MAX_DEPTH = 100;
 
         private final String src;
         private int pos;
+        private int depth;
 
         MiniJsonReader(String src) {
             this.src = src;
@@ -96,51 +99,65 @@ public final class ExplainPlanJsonParser {
         }
 
         private Map<String, Object> parseObject() {
-            expect('{');
-            Map<String, Object> map = new LinkedHashMap<>();
-            skipWhitespace();
-            if (peek('}')) {
-                pos++;
-                return map;
+            if (++depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("JSON nesting exceeds max depth " + MAX_DEPTH);
             }
-            while (true) {
+            try {
+                expect('{');
+                Map<String, Object> map = new LinkedHashMap<>();
                 skipWhitespace();
-                String key = parseString();
-                skipWhitespace();
-                expect(':');
-                Object val = parseValue();
-                map.put(key, val);
-                skipWhitespace();
-                if (peek(',')) {
-                    pos++;
-                } else if (peek('}')) {
+                if (peek('}')) {
                     pos++;
                     return map;
-                } else {
-                    throw new IllegalArgumentException("expected ',' or '}' at " + pos);
                 }
+                while (true) {
+                    skipWhitespace();
+                    String key = parseString();
+                    skipWhitespace();
+                    expect(':');
+                    Object val = parseValue();
+                    map.put(key, val);
+                    skipWhitespace();
+                    if (peek(',')) {
+                        pos++;
+                    } else if (peek('}')) {
+                        pos++;
+                        return map;
+                    } else {
+                        throw new IllegalArgumentException("expected ',' or '}' at " + pos);
+                    }
+                }
+            } finally {
+                depth--;
             }
         }
 
         private List<Object> parseArray() {
-            expect('[');
-            List<Object> list = new ArrayList<>();
-            skipWhitespace();
-            if (peek(']')) {
-                pos++;
-                return list;
+            if (++depth > MAX_DEPTH) {
+                throw new IllegalArgumentException("JSON nesting exceeds max depth " + MAX_DEPTH);
             }
-            while (true) {
-                list.add(parseValue());
+            try {
+                expect('[');
+                List<Object> list = new ArrayList<>();
                 skipWhitespace();
-                if (peek(',')) {
-                    pos++;
-                } else if (peek(']')) {
+                if (peek(']')) {
                     pos++;
                     return list;
-                } else {
-                    throw new IllegalArgumentException("expected ',' or ']' at " + pos);
                 }
+                while (true) {
+                    list.add(parseValue());
+                    skipWhitespace();
+                    if (peek(',')) {
+                        pos++;
+                    } else if (peek(']')) {
+                        pos++;
+                        return list;
+                    } else {
+                        throw new IllegalArgumentException("expected ',' or ']' at " + pos);
+                    }
+                }
+            } finally {
+                depth--;
             }
         }
 

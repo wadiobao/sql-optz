@@ -29,12 +29,16 @@ class AsyncExplainAnalyzerTest {
 
     @Test
     void rewritesJdbcPlaceholdersIgnoringStringsAndComments() {
-        String sql = "SELECT '?' AS q, id FROM users /* ? */ WHERE a = ? AND b = ? -- ?\n AND c = 'it''s ?'";
+        String sql = "SELECT '?' AS q, $$?$$ AS d, $tag$?$tag$ AS t, E'it\\'s ?' AS e, "
+                + "id FROM users /* ? */ WHERE data ?? 'k' AND a = ? AND b = ? -- ?\n AND c = 'it''s ?'";
         AsyncExplainAnalyzer.PlaceholderRewrite rewritten = AsyncExplainAnalyzer.rewriteJdbcPlaceholders(sql);
 
         assertThat(rewritten.parameterCount()).isEqualTo(2);
-        assertThat(rewritten.sql()).contains("WHERE a = $1 AND b = $2");
+        assertThat(rewritten.sql()).contains("WHERE data ?? 'k' AND a = $1 AND b = $2");
         assertThat(rewritten.sql()).contains("'?'");
+        assertThat(rewritten.sql()).contains("$$?$$");
+        assertThat(rewritten.sql()).contains("$tag$?$tag$");
+        assertThat(rewritten.sql()).contains("E'it\\'s ?'");
         assertThat(rewritten.sql()).contains("/* ? */");
         assertThat(rewritten.sql()).contains("'it''s ?'");
     }

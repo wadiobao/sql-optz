@@ -63,4 +63,10 @@ class ExplainPlanJsonParserTest {
         assertThat(ExplainPlanJsonParser.parse("{not valid json")).isEmpty();
         assertThat(ExplainPlanJsonParser.parse("[]")).isEmpty();
     }
+
+    @Test
+    void rejectsExcessivelyDeepJsonWithoutStackOverflow() {
+        String deep = "[".repeat(250) + "]".repeat(250);
+        assertThat(ExplainPlanJsonParser.parse(deep)).isEmpty();
+    }
 }

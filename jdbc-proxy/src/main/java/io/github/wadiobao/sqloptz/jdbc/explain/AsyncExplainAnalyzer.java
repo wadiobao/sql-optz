@@ -32,8 +32,6 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,8 +71,9 @@ public final class AsyncExplainAnalyzer implements AutoCloseable {
     private final Cache<String, Boolean> dedupeCache;
     private final Semaphore concurrencyGuard;
     private final ExecutorService executor;
-    private final AtomicLong currentMinute = new AtomicLong(-1L);
-    private final AtomicInteger countInMinute = new AtomicInteger(0);
+    private final Object rateLimitLock = new Object();
+    private long currentMinute = -1L;
+    private int countInMinute = 0;
 
     public AsyncExplainAnalyzer(
             DataSource dataSource,
@@ -183,11 +182,13 @@ public final class AsyncExplainAnalyzer implements AutoCloseable {
 
     private boolean tryConsumeRateLimit() {
         long minute = clock.millis() / 60_000L;
-        long prev = currentMinute.get();
-        if (minute != prev && currentMinute.compareAndSet(prev, minute)) {
-            countInMinute.set(0);
+        synchronized (rateLimitLock) {
+            if (minute != currentMinute) {
+                currentMinute = minute;
+                countInMinute = 0;
+            }
+            return ++countInMinute <= config.maxPerMinute();
         }
-        return countInMinute.incrementAndGet() <= config.maxPerMinute();
     }
 
     private void runExplain(String sql, String fingerprint) {
@@ -267,16 +268,20 @@ public final class AsyncExplainAnalyzer implements AutoCloseable {
     }
 
     /**
-     * Rewrites unquoted JDBC {@code ?} placeholders outside string literals and comments into
-     * PostgreSQL positional parameters ({@code $1}, {@code $2}, ...) for {@code GENERIC_PLAN}.
+     * Rewrites unquoted JDBC {@code ?} placeholders outside string literals (including PostgreSQL
+     * {@code E'...'} escape strings and {@code $tag$...$tag$} dollar-quoted strings), quoted
+     * identifiers, comments, and {@code ??} JSONB escapes into PostgreSQL positional parameters
+     * ({@code $1}, {@code $2}, ...) for {@code GENERIC_PLAN}.
      */
     static PlaceholderRewrite rewriteJdbcPlaceholders(String sql) {
         StringBuilder out = new StringBuilder(sql.length() + 16);
         int count = 0;
         boolean inSingleQuote = false;
+        boolean escapeString = false;
         boolean inDoubleQuote = false;
         boolean inLineComment = false;
         boolean inBlockComment = false;
+        String dollarTag = null;
 
         for (int i = 0; i < sql.length(); i++) {
             char c = sql.charAt(i);
@@ -298,13 +303,27 @@ public final class AsyncExplainAnalyzer implements AutoCloseable {
                 }
                 continue;
             }
+            if (dollarTag != null) {
+                if (c == '$' && sql.startsWith(dollarTag, i)) {
+                    out.append(dollarTag);
+                    i += dollarTag.length() - 1;
+                    dollarTag = null;
+                } else {
+                    out.append(c);
+                }
+                continue;
+            }
             if (inSingleQuote) {
                 out.append(c);
-                if (c == '\'' && next == '\'') {
+                if (escapeString && c == '\\' && i + 1 < sql.length()) {
+                    out.append(next);
+                    i++;
+                } else if (c == '\'' && next == '\'') {
                     out.append(next);
                     i++;
                 } else if (c == '\'') {
                     inSingleQuote = false;
+                    escapeString = false;
                 }
                 continue;
             }
@@ -327,20 +346,63 @@ public final class AsyncExplainAnalyzer implements AutoCloseable {
                 inBlockComment = true;
                 out.append(c).append(next);
                 i++;
+            } else if ((c == 'E' || c == 'e') && next == '\''
+                    && (i == 0 || !isIdentifierPart(sql.charAt(i - 1)))) {
+                inSingleQuote = true;
+                escapeString = true;
+                out.append(c).append(next);
+                i++;
             } else if (c == '\'') {
                 inSingleQuote = true;
+                escapeString = false;
                 out.append(c);
             } else if (c == '"') {
                 inDoubleQuote = true;
                 out.append(c);
+            } else if (c == '$') {
+                String tag = matchDollarTag(sql, i);
+                if (tag != null) {
+                    dollarTag = tag;
+                    out.append(tag);
+                    i += tag.length() - 1;
+                } else {
+                    out.append(c);
+                }
             } else if (c == '?') {
-                count++;
-                out.append('$').append(count);
+                if (next == '?') {
+                    // pgjdbc escaped literal '?' (used by PostgreSQL JSONB operators)
+                    out.append("??");
+                    i++;
+                } else {
+                    count++;
+                    out.append('$').append(count);
+                }
             } else {
                 out.append(c);
             }
         }
         return new PlaceholderRewrite(out.toString(), count);
+    }
+
+    private static boolean isIdentifierPart(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    private static String matchDollarTag(String sql, int start) {
+        int j = start + 1;
+        if (j < sql.length() && sql.charAt(j) == '$') {
+            return "$$";
+        }
+        if (j < sql.length() && (Character.isLetter(sql.charAt(j)) || sql.charAt(j) == '_')) {
+            j++;
+            while (j < sql.length() && isIdentifierPart(sql.charAt(j))) {
+                j++;
+            }
+            if (j < sql.length() && sql.charAt(j) == '$') {
+                return sql.substring(start, j + 1);
+            }
+        }
+        return null;
     }
 
     @Override
