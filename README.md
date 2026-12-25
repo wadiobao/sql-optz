@@ -1,4 +1,9 @@
 [![CI](https://github.com/wadiobao/sql-optz/actions/workflows/ci.yml/badge.svg)](https://github.com/wadiobao/sql-optz/actions/workflows/ci.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.wadiobao/sql-optz-spring-boot-starter?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.wadiobao/sql-optz-spring-boot-starter)
+[![Java](https://img.shields.io/badge/Java-17%2B-ED8B00?logo=openjdk&logoColor=white)](https://adoptium.net/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15%20%7C%2016%20%7C%2017-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.x-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
 **English** | [Tiếng Việt](README.vi.md)
 
@@ -17,24 +22,19 @@ Fail-closed SQL security guard, PostgreSQL performance linter, provably-safe SQL
 | `benchmarks` | JMH microbenchmarks (`-Pbenchmark`) measuring per-statement overhead *(not published)* |
 | `demo` | Standalone Spring Boot 3 + Docker Compose fintech demo application |
 
-## Installation (JitPack)
+## Installation
 
-Add the JitPack repository and `sql-optz-spring-boot-starter` dependency:
+Available on **Maven Central** (no extra `<repositories>` required):
 
 ```xml
-<repositories>
-  <repository>
-    <id>jitpack.io</id>
-    <url>https://jitpack.io</url>
-  </repository>
-</repositories>
-
 <dependency>
-  <groupId>com.github.wadiobao.sql-optz</groupId>
+  <groupId>io.github.wadiobao</groupId>
   <artifactId>sql-optz-spring-boot-starter</artifactId>
-  <version>v0.1.0</version>
+  <version>0.1.0</version>
 </dependency>
 ```
+
+For plain Java / JDBC without Spring Boot, depend on `sql-optz-core` or `sql-optz-jdbc-proxy` directly.
 
 ## Quick Start (Spring Boot)
 
