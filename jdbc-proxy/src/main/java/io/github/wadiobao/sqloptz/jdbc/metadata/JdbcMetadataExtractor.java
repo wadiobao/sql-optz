@@ -151,8 +151,9 @@ public final class JdbcMetadataExtractor implements SchemaMetadata {
                 return Optional.empty();
             }
             Map<String, ColumnMetadata> columns = loadColumns(conn, target.oid);
+            List<String> columnOrder = new ArrayList<>(columns.keySet());
             List<IndexMetadata> indexes = loadIndexes(conn, target.oid);
-            return Optional.of(new TableMetadata(target.schema, target.tableName, columns, indexes));
+            return Optional.of(new TableMetadata(target.schema, target.tableName, columns, columnOrder, indexes));
         } catch (SQLException | RuntimeException e) {
             LOG.warn("failed to extract metadata for table {}.{}: {}", schema, table, e.getMessage());
             return Optional.empty();
@@ -214,7 +215,7 @@ public final class JdbcMetadataExtractor implements SchemaMetadata {
     }
 
     private Map<String, ColumnMetadata> loadColumns(Connection conn, long tableOid) throws SQLException {
-        Map<String, ColumnMetadata> columns = new HashMap<>();
+        Map<String, ColumnMetadata> columns = new LinkedHashMap<>();
         try (PreparedStatement ps = conn.prepareStatement(SQL_COLUMNS)) {
             ps.setLong(1, tableOid);
             try (ResultSet rs = ps.executeQuery()) {
