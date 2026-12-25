@@ -1,5 +1,6 @@
 package io.github.wadiobao.sqloptz.spring;
 
+import io.github.wadiobao.sqloptz.api.EvaluationMetrics;
 import io.github.wadiobao.sqloptz.api.SqlGuardListener;
 import io.github.wadiobao.sqloptz.api.SqlRule;
 import io.github.wadiobao.sqloptz.api.explain.ExplainMetrics;
@@ -103,14 +104,16 @@ public class SqlOptzAutoConfiguration {
             ObjectProvider<RuleRegistry> registryProvider,
             ObjectProvider<ModeResolver> modeResolverProvider,
             ObjectProvider<FindingPublisher> publisherProvider,
-            ObjectProvider<ExplainMetrics> explainMetricsProvider) {
+            ObjectProvider<ExplainMetrics> explainMetricsProvider,
+            ObjectProvider<EvaluationMetrics> evaluationMetricsProvider) {
         return new SqlOptzDataSourceBeanPostProcessor(
                 propertiesProvider,
                 parserProvider,
                 registryProvider,
                 modeResolverProvider,
                 publisherProvider,
-                explainMetricsProvider);
+                explainMetricsProvider,
+                evaluationMetricsProvider);
     }
 
     @Configuration(proxyBeanMethods = false)

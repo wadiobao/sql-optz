@@ -64,7 +64,7 @@ class SqlOptzAutoConfigurationTest {
     }
 
     @Test
-    void wiresMicrometerMetricsAndExplainWhenMeterRegistryPresent() {
+    void wiresMicrometerMetricsAndExplainWhenMeterRegistryPresent() throws Exception {
         try (AnnotationConfigApplicationContext ctx = createContext(
                 Map.of(
                         "sql-optz.metadata.enabled", "false",
@@ -72,10 +72,18 @@ class SqlOptzAutoConfigurationTest {
                 SampleDataSourceConfig.class,
                 MetricsConfig.class)) {
 
-            assertThat(ctx.getBean(DataSource.class)).isInstanceOf(SmartDataSourceProxy.class);
+            DataSource ds = ctx.getBean(DataSource.class);
+            assertThat(ds).isInstanceOf(SmartDataSourceProxy.class);
             assertThat(ctx.getBean(MicrometerSqlOptzMetrics.class)).isNotNull();
             MeterRegistry registry = ctx.getBean(MeterRegistry.class);
             assertThat(registry.find("sqloptz.parser.cache.hits").functionCounter()).isNotNull();
+
+            // Executing a statement through the wrapped DataSource increments evaluation counters
+            try (var conn = ds.getConnection(); var stmt = conn.createStatement()) {
+                stmt.executeQuery("SELECT 1");
+            }
+            assertThat(registry.get("sqloptz.evaluations.total").tag("outcome", "allowed").counter().count())
+                    .isEqualTo(1.0);
         }
     }
 
@@ -106,10 +114,20 @@ class SqlOptzAutoConfigurationTest {
     static class SampleDataSourceConfig {
         @Bean
         DataSource dataSource() {
+            ClassLoader cl = getClass().getClassLoader();
+            java.sql.Statement stubStmt = (java.sql.Statement) Proxy.newProxyInstance(
+                    cl, new Class<?>[] {java.sql.Statement.class}, (p, m, a) -> null);
+            java.sql.Connection stubConn = (java.sql.Connection) Proxy.newProxyInstance(
+                    cl, new Class<?>[] {java.sql.Connection.class}, (p, m, a) -> {
+                        if ("createStatement".equals(m.getName())) {
+                            return stubStmt;
+                        }
+                        return null;
+                    });
             return (DataSource) Proxy.newProxyInstance(
-                    getClass().getClassLoader(),
+                    cl,
                     new Class<?>[] {DataSource.class},
-                    (p, m, a) -> null);
+                    (p, m, a) -> "getConnection".equals(m.getName()) ? stubConn : null);
         }
     }
 
