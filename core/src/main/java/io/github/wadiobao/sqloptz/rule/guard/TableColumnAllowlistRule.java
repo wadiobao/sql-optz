@@ -163,20 +163,48 @@ public final class TableColumnAllowlistRule implements SqlRule {
         return RuleResult.pass();
     }
 
-    private static String normalizeIdentifier(String identifier) {
-        String[] parts = identifier.trim().split("\\.");
-        StringBuilder sb = new StringBuilder(identifier.length());
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) {
-                sb.append('.');
+    /**
+     * Quote-aware identifier normalisation: splits on dots outside double quotes, unescapes
+     * SQL doubled quotes ({@code "" -> "}), and lowercases each segment.
+     */
+    static String normalizeIdentifier(String identifier) {
+        String s = identifier.trim();
+        StringBuilder out = new StringBuilder(s.length());
+        StringBuilder segment = new StringBuilder();
+        boolean inQuote = false;
+        boolean firstSegment = true;
+
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inQuote) {
+                if (c == '"') {
+                    if (i + 1 < s.length() && s.charAt(i + 1) == '"') {
+                        segment.append('"');
+                        i++;
+                    } else {
+                        inQuote = false;
+                    }
+                } else {
+                    segment.append(c);
+                }
+            } else if (c == '"') {
+                inQuote = true;
+            } else if (c == '.') {
+                if (!firstSegment) {
+                    out.append('.');
+                }
+                out.append(segment.toString().trim().toLowerCase(Locale.ROOT));
+                segment.setLength(0);
+                firstSegment = false;
+            } else {
+                segment.append(c);
             }
-            String part = parts[i].trim();
-            if (part.length() >= 2 && part.startsWith("\"") && part.endsWith("\"")) {
-                part = part.substring(1, part.length() - 1);
-            }
-            sb.append(part.toLowerCase(Locale.ROOT));
         }
-        return sb.toString();
+        if (!firstSegment) {
+            out.append('.');
+        }
+        out.append(segment.toString().trim().toLowerCase(Locale.ROOT));
+        return out.toString();
     }
 
     private static String sanitizeForMessage(String name) {

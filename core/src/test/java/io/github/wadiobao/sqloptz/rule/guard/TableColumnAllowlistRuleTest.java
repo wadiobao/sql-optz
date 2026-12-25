@@ -143,6 +143,14 @@ class TableColumnAllowlistRuleTest {
     }
 
     @Test
+    void normalizesEscapedQuotesAndDotsInsideQuotedIdentifiers() {
+        assertThat(TableColumnAllowlistRule.normalizeIdentifier("\"public\".\"my.table\""))
+                .isEqualTo("public.my.table");
+        assertThat(TableColumnAllowlistRule.normalizeIdentifier("\"user\"\"data\""))
+                .isEqualTo("user\"data");
+    }
+
+    @Test
     void rejectsBlankNamesInBuilder() {
         assertThatThrownBy(() -> TableColumnAllowlistRule.builder().allowTable("  "))
                 .isInstanceOf(IllegalArgumentException.class);

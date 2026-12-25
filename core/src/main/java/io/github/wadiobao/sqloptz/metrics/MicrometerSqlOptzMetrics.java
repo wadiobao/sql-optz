@@ -1,5 +1,6 @@
 package io.github.wadiobao.sqloptz.metrics;
 
+import io.github.wadiobao.sqloptz.api.EvaluationMetrics;
 import io.github.wadiobao.sqloptz.api.Finding;
 import io.github.wadiobao.sqloptz.api.SqlGuardListener;
 import io.github.wadiobao.sqloptz.api.explain.ExplainMetrics;
@@ -21,7 +22,7 @@ import java.util.Objects;
  *
  * @since 0.1.0
  */
-public final class MicrometerSqlOptzMetrics implements SqlGuardListener, ExplainMetrics {
+public final class MicrometerSqlOptzMetrics implements SqlGuardListener, ExplainMetrics, EvaluationMetrics {
 
     private final MeterRegistry registry;
     private final Counter allowedCounter;

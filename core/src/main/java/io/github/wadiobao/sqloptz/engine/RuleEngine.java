@@ -52,23 +52,17 @@ public final class RuleEngine {
     private final Clock clock;
     private final boolean dryRun;
     private final SchemaMetadata schemaMetadata;
+    private final EvaluationMetrics evaluationMetrics;
 
     /**
      * Creates an engine without database schema metadata.
      */
     public RuleEngine(SqlParser parser, RuleRegistry registry, ModeResolver modes, Clock clock, boolean dryRun) {
-        this(parser, registry, modes, clock, dryRun, SchemaMetadata.EMPTY);
+        this(parser, registry, modes, clock, dryRun, SchemaMetadata.EMPTY, EvaluationMetrics.NOOP);
     }
 
     /**
      * Creates an engine with optional database schema metadata for metadata-aware rules.
-     *
-     * @param parser         parses and caches SQL texts
-     * @param registry       the rules to run
-     * @param modes          decides the mode of each rule
-     * @param clock          source of timestamps for findings
-     * @param dryRun         if {@code true}, report what would be blocked without blocking it
-     * @param schemaMetadata read-only schema metadata lookup; never {@code null}
      */
     public RuleEngine(
             SqlParser parser,
@@ -77,12 +71,35 @@ public final class RuleEngine {
             Clock clock,
             boolean dryRun,
             SchemaMetadata schemaMetadata) {
+        this(parser, registry, modes, clock, dryRun, schemaMetadata, EvaluationMetrics.NOOP);
+    }
+
+    /**
+     * Creates an engine with optional schema metadata and evaluation metrics callback.
+     *
+     * @param parser            parses and caches SQL texts
+     * @param registry          the rules to run
+     * @param modes             decides the mode of each rule
+     * @param clock             source of timestamps for findings
+     * @param dryRun            if {@code true}, report what would be blocked without blocking it
+     * @param schemaMetadata    read-only schema metadata lookup; never {@code null}
+     * @param evaluationMetrics optional evaluation metrics callback; {@code null} treated as no-op
+     */
+    public RuleEngine(
+            SqlParser parser,
+            RuleRegistry registry,
+            ModeResolver modes,
+            Clock clock,
+            boolean dryRun,
+            SchemaMetadata schemaMetadata,
+            EvaluationMetrics evaluationMetrics) {
         this.parser = Objects.requireNonNull(parser, "parser");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.modes = Objects.requireNonNull(modes, "modes");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.dryRun = dryRun;
         this.schemaMetadata = Objects.requireNonNull(schemaMetadata, "schemaMetadata");
+        this.evaluationMetrics = evaluationMetrics == null ? EvaluationMetrics.NOOP : evaluationMetrics;
     }
 
     /**
@@ -108,11 +125,18 @@ public final class RuleEngine {
         String id = Fingerprints.hash(sql == null ? "" : sql);
         ParamHints hints = paramHints == null ? ParamHints.EMPTY : paramHints;
         List<Finding> findings = new ArrayList<>();
+        Outcome outcome;
         try {
-            return doEvaluate(sql, id, hints, findings);
+            outcome = doEvaluate(sql, id, hints, findings);
         } catch (RuntimeException e) {
-            return failure(findings, id, "internal error while analysing the statement");
+            outcome = failure(findings, id, "internal error while analysing the statement");
         }
+        try {
+            evaluationMetrics.recordEvaluation(outcome.allowed());
+        } catch (RuntimeException ignored) {
+            // Metrics failures must never interfere with evaluation outcomes.
+        }
+        return outcome;
     }
 
     private Outcome doEvaluate(String sql, String id, ParamHints paramHints, List<Finding> findings) {
