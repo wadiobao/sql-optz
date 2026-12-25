@@ -12,6 +12,7 @@
 
   <artifactId>sql-optz-core</artifactId>
   <name>sql-optz core</name>
+  <description>Core PostgreSQL SQL parser, fail-closed rule engine, built-in guard/lint/fintech rules, and safe SQL rewriter.</description>
 
   <dependencies>
     <dependency>

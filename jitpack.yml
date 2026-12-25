@@ -1,4 +1,4 @@
 jdk:
   - openjdk17
 install:
-  - ./mvnw -B -DskipTests -Prelease install
+  - ./mvnw -B -DskipTests install
