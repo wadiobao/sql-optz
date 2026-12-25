@@ -2,6 +2,7 @@ package io.github.wadiobao.sqloptz.jdbc.proxy;
 
 import io.github.wadiobao.sqloptz.engine.FindingPublisher;
 import io.github.wadiobao.sqloptz.engine.RuleEngine;
+import io.github.wadiobao.sqloptz.jdbc.explain.AsyncExplainAnalyzer;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -26,6 +27,7 @@ public final class SmartDataSourceProxy implements DataSource {
     private final DataSource delegate;
     private final RuleEngine engine;
     private final FindingPublisher publisher;
+    private final AsyncExplainAnalyzer explainAnalyzer;
 
     /**
      * Creates a proxy without a {@link FindingPublisher} (blocking still throws exceptions).
@@ -34,7 +36,7 @@ public final class SmartDataSourceProxy implements DataSource {
      * @param engine   rule engine used to evaluate SQL statements; never {@code null}
      */
     public SmartDataSourceProxy(DataSource delegate, RuleEngine engine) {
-        this(delegate, engine, null);
+        this(delegate, engine, null, null);
     }
 
     /**
@@ -45,9 +47,26 @@ public final class SmartDataSourceProxy implements DataSource {
      * @param publisher optional finding publisher; may be {@code null}
      */
     public SmartDataSourceProxy(DataSource delegate, RuleEngine engine, FindingPublisher publisher) {
+        this(delegate, engine, publisher, null);
+    }
+
+    /**
+     * Creates a proxy with optional {@link FindingPublisher} and {@link AsyncExplainAnalyzer}.
+     *
+     * @param delegate        underlying data source; never {@code null}
+     * @param engine          rule engine used to evaluate SQL statements; never {@code null}
+     * @param publisher       optional finding publisher; may be {@code null}
+     * @param explainAnalyzer optional async EXPLAIN analyzer; may be {@code null}
+     */
+    public SmartDataSourceProxy(
+            DataSource delegate,
+            RuleEngine engine,
+            FindingPublisher publisher,
+            AsyncExplainAnalyzer explainAnalyzer) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.engine = Objects.requireNonNull(engine, "engine");
         this.publisher = publisher;
+        this.explainAnalyzer = explainAnalyzer;
     }
 
     /**
@@ -61,12 +80,13 @@ public final class SmartDataSourceProxy implements DataSource {
 
     @Override
     public Connection getConnection() throws SQLException {
-        return JdbcProxyHandlers.wrapConnection(delegate.getConnection(), engine, publisher);
+        return JdbcProxyHandlers.wrapConnection(delegate.getConnection(), engine, publisher, explainAnalyzer);
     }
 
     @Override
     public Connection getConnection(String username, String password) throws SQLException {
-        return JdbcProxyHandlers.wrapConnection(delegate.getConnection(username, password), engine, publisher);
+        return JdbcProxyHandlers.wrapConnection(
+                delegate.getConnection(username, password), engine, publisher, explainAnalyzer);
     }
 
     @Override

@@ -4,6 +4,7 @@ import io.github.wadiobao.sqloptz.api.ParamHints;
 import io.github.wadiobao.sqloptz.engine.FindingPublisher;
 import io.github.wadiobao.sqloptz.engine.Outcome;
 import io.github.wadiobao.sqloptz.engine.RuleEngine;
+import io.github.wadiobao.sqloptz.jdbc.explain.AsyncExplainAnalyzer;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -29,44 +30,67 @@ final class JdbcProxyHandlers {
     private JdbcProxyHandlers() {
     }
 
-    static Connection wrapConnection(Connection delegate, RuleEngine engine, FindingPublisher publisher) {
+    static Connection wrapConnection(
+            Connection delegate,
+            RuleEngine engine,
+            FindingPublisher publisher,
+            AsyncExplainAnalyzer explainAnalyzer) {
         return (Connection) Proxy.newProxyInstance(
                 LOADER,
                 new Class<?>[] {Connection.class},
-                new ConnectionHandler(delegate, engine, publisher));
+                new ConnectionHandler(delegate, engine, publisher, explainAnalyzer));
     }
 
-    private static Statement wrapStatement(Statement delegate, RuleEngine engine, FindingPublisher publisher) {
+    private static Statement wrapStatement(
+            Statement delegate,
+            RuleEngine engine,
+            FindingPublisher publisher,
+            AsyncExplainAnalyzer explainAnalyzer) {
         return (Statement) Proxy.newProxyInstance(
                 LOADER,
                 new Class<?>[] {Statement.class},
-                new StatementHandler(delegate, engine, publisher));
+                new StatementHandler(delegate, engine, publisher, explainAnalyzer));
     }
 
     private static PreparedStatement wrapPreparedStatement(
-            PreparedStatement delegate, String sql, RuleEngine engine, FindingPublisher publisher) {
+            PreparedStatement delegate,
+            String sql,
+            RuleEngine engine,
+            FindingPublisher publisher,
+            AsyncExplainAnalyzer explainAnalyzer) {
         return (PreparedStatement) Proxy.newProxyInstance(
                 LOADER,
                 new Class<?>[] {PreparedStatement.class},
-                new PreparedStatementHandler(delegate, sql, engine, publisher));
+                new PreparedStatementHandler(delegate, sql, engine, publisher, explainAnalyzer));
     }
 
     private static CallableStatement wrapCallableStatement(
-            CallableStatement delegate, String sql, RuleEngine engine, FindingPublisher publisher) {
+            CallableStatement delegate,
+            String sql,
+            RuleEngine engine,
+            FindingPublisher publisher,
+            AsyncExplainAnalyzer explainAnalyzer) {
         return (CallableStatement) Proxy.newProxyInstance(
                 LOADER,
                 new Class<?>[] {CallableStatement.class},
-                new PreparedStatementHandler(delegate, sql, engine, publisher));
+                new PreparedStatementHandler(delegate, sql, engine, publisher, explainAnalyzer));
     }
 
     private static void evaluateAndEnforce(
-            RuleEngine engine, FindingPublisher publisher, String sql, ParamHints hints) throws SQLException {
+            RuleEngine engine,
+            FindingPublisher publisher,
+            AsyncExplainAnalyzer explainAnalyzer,
+            String sql,
+            ParamHints hints) throws SQLException {
         Outcome outcome = engine.evaluate(sql, hints);
         if (publisher != null && !outcome.findings().isEmpty()) {
             publisher.publish(outcome.findings());
         }
         if (!outcome.allowed()) {
             throw outcome.violation();
+        }
+        if (explainAnalyzer != null) {
+            explainAnalyzer.submitIfEligible(sql);
         }
     }
 
@@ -91,11 +115,17 @@ final class JdbcProxyHandlers {
         private final Connection target;
         private final RuleEngine engine;
         private final FindingPublisher publisher;
+        private final AsyncExplainAnalyzer explainAnalyzer;
 
-        ConnectionHandler(Connection target, RuleEngine engine, FindingPublisher publisher) {
+        ConnectionHandler(
+                Connection target,
+                RuleEngine engine,
+                FindingPublisher publisher,
+                AsyncExplainAnalyzer explainAnalyzer) {
             this.target = target;
             this.engine = engine;
             this.publisher = publisher;
+            this.explainAnalyzer = explainAnalyzer;
         }
 
         @Override
@@ -103,15 +133,15 @@ final class JdbcProxyHandlers {
             String name = method.getName();
             if ("createStatement".equals(name)) {
                 Statement stmt = (Statement) invokeTarget(target, method, args);
-                return wrapStatement(stmt, engine, publisher);
+                return wrapStatement(stmt, engine, publisher, explainAnalyzer);
             }
             if ("prepareStatement".equals(name) && args != null && args.length >= 1 && args[0] instanceof String sql) {
                 PreparedStatement ps = (PreparedStatement) invokeTarget(target, method, args);
-                return wrapPreparedStatement(ps, sql, engine, publisher);
+                return wrapPreparedStatement(ps, sql, engine, publisher, explainAnalyzer);
             }
             if ("prepareCall".equals(name) && args != null && args.length >= 1 && args[0] instanceof String sql) {
                 CallableStatement cs = (CallableStatement) invokeTarget(target, method, args);
-                return wrapCallableStatement(cs, sql, engine, publisher);
+                return wrapCallableStatement(cs, sql, engine, publisher, explainAnalyzer);
             }
             return invokeTarget(target, method, args);
         }
@@ -122,17 +152,23 @@ final class JdbcProxyHandlers {
         private final Statement target;
         private final RuleEngine engine;
         private final FindingPublisher publisher;
+        private final AsyncExplainAnalyzer explainAnalyzer;
 
-        StatementHandler(Statement target, RuleEngine engine, FindingPublisher publisher) {
+        StatementHandler(
+                Statement target,
+                RuleEngine engine,
+                FindingPublisher publisher,
+                AsyncExplainAnalyzer explainAnalyzer) {
             this.target = target;
             this.engine = engine;
             this.publisher = publisher;
+            this.explainAnalyzer = explainAnalyzer;
         }
 
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             if (isSqlExecMethod(method.getName()) && args != null && args.length >= 1 && args[0] instanceof String sql) {
-                evaluateAndEnforce(engine, publisher, sql, ParamHints.EMPTY);
+                evaluateAndEnforce(engine, publisher, explainAnalyzer, sql, ParamHints.EMPTY);
             }
             return invokeTarget(target, method, args);
         }
@@ -148,15 +184,21 @@ final class JdbcProxyHandlers {
         private final String preparedSql;
         private final RuleEngine engine;
         private final FindingPublisher publisher;
+        private final AsyncExplainAnalyzer explainAnalyzer;
         private final Set<Integer> leadingWildcardParams = new HashSet<>();
         private final Map<Integer, Long> numericParams = new HashMap<>();
 
         PreparedStatementHandler(
-                PreparedStatement target, String preparedSql, RuleEngine engine, FindingPublisher publisher) {
+                PreparedStatement target,
+                String preparedSql,
+                RuleEngine engine,
+                FindingPublisher publisher,
+                AsyncExplainAnalyzer explainAnalyzer) {
             this.target = target;
             this.preparedSql = preparedSql;
             this.engine = engine;
             this.publisher = publisher;
+            this.explainAnalyzer = explainAnalyzer;
         }
 
         @Override
@@ -172,12 +214,12 @@ final class JdbcProxyHandlers {
 
             if (isSqlExecMethod(name)) {
                 if (args != null && args.length >= 1 && args[0] instanceof String adhocSql) {
-                    evaluateAndEnforce(engine, publisher, adhocSql, ParamHints.EMPTY);
+                    evaluateAndEnforce(engine, publisher, explainAnalyzer, adhocSql, ParamHints.EMPTY);
                 } else {
                     ParamHints hints = (leadingWildcardParams.isEmpty() && numericParams.isEmpty())
                             ? ParamHints.EMPTY
                             : new ParamHints(leadingWildcardParams, numericParams);
-                    evaluateAndEnforce(engine, publisher, preparedSql, hints);
+                    evaluateAndEnforce(engine, publisher, explainAnalyzer, preparedSql, hints);
                 }
             }
             return invokeTarget(target, method, args);
