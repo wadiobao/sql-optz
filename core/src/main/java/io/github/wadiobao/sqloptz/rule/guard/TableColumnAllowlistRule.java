@@ -167,7 +167,7 @@ public final class TableColumnAllowlistRule implements SqlRule {
      * Quote-aware identifier normalisation: splits on dots outside double quotes, unescapes
      * SQL doubled quotes ({@code "" -> "}), and lowercases each segment.
      */
-    static String normalizeIdentifier(String identifier) {
+    public static String normalizeIdentifier(String identifier) {
         String s = identifier.trim();
         StringBuilder out = new StringBuilder(s.length());
         StringBuilder segment = new StringBuilder();

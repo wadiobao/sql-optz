@@ -6,7 +6,9 @@ import io.github.wadiobao.sqloptz.api.explain.ExplainConfig;
 import io.github.wadiobao.sqloptz.jdbc.metadata.JdbcMetadataExtractor;
 import io.github.wadiobao.sqloptz.rule.lint.LargeOffsetRule;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -50,6 +52,12 @@ public class SqlOptzProperties {
 
     /** Asynchronous EXPLAIN (FORMAT JSON) settings. */
     private Explain explain = new Explain();
+
+    /** Fintech / banking rule pack settings. */
+    private Fintech fintech = new Fintech();
+
+    /** Structured JSON audit log settings. */
+    private Audit audit = new Audit();
 
     public boolean isEnabled() {
         return enabled;
@@ -137,6 +145,22 @@ public class SqlOptzProperties {
 
     public void setExplain(Explain explain) {
         this.explain = explain;
+    }
+
+    public Fintech getFintech() {
+        return fintech;
+    }
+
+    public void setFintech(Fintech fintech) {
+        this.fintech = fintech;
+    }
+
+    public Audit getAudit() {
+        return audit;
+    }
+
+    public void setAudit(Audit audit) {
+        this.audit = audit;
     }
 
     public static class Lint {
@@ -266,6 +290,78 @@ public class SqlOptzProperties {
                     dedupeTtl,
                     minRowsThreshold,
                     statementTimeout);
+        }
+    }
+
+    public static class Fintech {
+
+        /** Append-only ledger table names protected against UPDATE/DELETE/TRUNCATE. */
+        private List<String> ledgerTables = new ArrayList<>();
+
+        /** Enable PII column access detection. */
+        private boolean piiEnabled = false;
+
+        /** When {@code true}, PII access rule acts as a blocking GUARD instead of advisory LINT. */
+        private boolean piiBlocking = false;
+
+        /** Custom PII column names or simple {@code *} wildcard globs (empty uses built-in defaults). */
+        private List<String> piiColumns = new ArrayList<>();
+
+        public List<String> getLedgerTables() {
+            return ledgerTables;
+        }
+
+        public void setLedgerTables(List<String> ledgerTables) {
+            this.ledgerTables = ledgerTables;
+        }
+
+        public boolean isPiiEnabled() {
+            return piiEnabled;
+        }
+
+        public void setPiiEnabled(boolean piiEnabled) {
+            this.piiEnabled = piiEnabled;
+        }
+
+        public boolean isPiiBlocking() {
+            return piiBlocking;
+        }
+
+        public void setPiiBlocking(boolean piiBlocking) {
+            this.piiBlocking = piiBlocking;
+        }
+
+        public List<String> getPiiColumns() {
+            return piiColumns;
+        }
+
+        public void setPiiColumns(List<String> piiColumns) {
+            this.piiColumns = piiColumns;
+        }
+    }
+
+    public static class Audit {
+
+        /** Emit structured single-line JSON audit logs for security findings. */
+        private boolean enabled = false;
+
+        /** Minimum severity recorded to the audit log. */
+        private Severity minSeverity = Severity.ERROR;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Severity getMinSeverity() {
+            return minSeverity;
+        }
+
+        public void setMinSeverity(Severity minSeverity) {
+            this.minSeverity = minSeverity;
         }
     }
 }

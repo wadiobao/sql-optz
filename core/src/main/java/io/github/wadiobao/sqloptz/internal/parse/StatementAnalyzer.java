@@ -91,6 +91,7 @@ final class StatementAnalyzer {
         return new StatementInfo(
                 kind,
                 metrics.tables,
+                metrics.modifiedTables,
                 metrics.columns,
                 metrics.functionsOnColumns,
                 hasWhere,
@@ -106,7 +107,7 @@ final class StatementAnalyzer {
 
     private static StatementInfo unknownStatement() {
         return new StatementInfo(
-                StatementKind.UNKNOWN, Set.of(), Set.of(), Set.of(),
+                StatementKind.UNKNOWN, Set.of(), Set.of(), Set.of(), Set.of(),
                 false, false, false, false, Set.of(), false, null, Set.of(),
                 Effects.UNKNOWN);
     }
@@ -171,6 +172,7 @@ final class StatementAnalyzer {
 
     private record Metrics(
             Set<String> tables,
+            Set<String> modifiedTables,
             Set<ColumnRef> columns,
             Set<FunctionOnColumnRef> functionsOnColumns,
             boolean selectsAllColumns,
@@ -183,13 +185,14 @@ final class StatementAnalyzer {
 
     /**
      * Single-pass AST visitor extending {@link TablesNamesFinder} with lexical alias scoping to
-     * collect table names, column references, function-wrapped predicate columns, wildcard
-     * projections, leading-wildcard LIKE patterns (literal &amp; parameterised), unsafe writes,
-     * and OFFSET values (literal &amp; parameterised).
+     * collect table names, non-append modified tables, column references, function-wrapped
+     * predicate columns, wildcard projections, leading-wildcard LIKE patterns (literal &amp;
+     * parameterised), unsafe writes, and OFFSET values (literal &amp; parameterised).
      */
     private static final class StatementMetricsVisitor extends TablesNamesFinder<Void> {
 
         private final Set<String> cteNames = new HashSet<>();
+        private final Set<String> modifiedTables = new HashSet<>();
         private final Deque<Scope> scopes = new ArrayDeque<>();
         private final Set<ColumnRef> resolvedColumns = new HashSet<>();
         private final Set<FunctionOnColumnRef> resolvedFunctions = new HashSet<>();
@@ -243,6 +246,11 @@ final class StatementAnalyzer {
 
         @Override
         public <S> Void visit(PlainSelect plainSelect, S context) {
+            if (plainSelect.getIntoTables() != null) {
+                for (Table t : plainSelect.getIntoTables()) {
+                    recordModifiedTable(t);
+                }
+            }
             if (plainSelect.getSelectItems() != null) {
                 for (SelectItem<?> item : plainSelect.getSelectItems()) {
                     if (item != null && item.getExpression() instanceof AllColumns) {
@@ -300,6 +308,7 @@ final class StatementAnalyzer {
 
         @Override
         public <S> Void visit(Update update, S context) {
+            recordModifiedTable(update.getTable());
             if (update.getWhere() == null || isAlwaysTrue(update.getWhere())) {
                 hasUnsafeWrite = true;
             }
@@ -333,6 +342,12 @@ final class StatementAnalyzer {
 
         @Override
         public <S> Void visit(Delete delete, S context) {
+            recordModifiedTable(delete.getTable());
+            if (delete.getTables() != null) {
+                for (Table t : delete.getTables()) {
+                    recordModifiedTable(t);
+                }
+            }
             if (delete.getWhere() == null || isAlwaysTrue(delete.getWhere())) {
                 hasUnsafeWrite = true;
             }
@@ -344,6 +359,47 @@ final class StatementAnalyzer {
                 return super.visit(delete, context);
             } finally {
                 resolveAndPopScope();
+            }
+        }
+
+        @Override
+        public <S> Void visit(Truncate truncate, S context) {
+            recordModifiedTable(truncate.getTable());
+            if (truncate.getTables() != null) {
+                for (Table t : truncate.getTables()) {
+                    recordModifiedTable(t);
+                }
+            }
+            return super.visit(truncate, context);
+        }
+
+        @Override
+        public <S> Void visit(Merge merge, S context) {
+            recordModifiedTable(merge.getTable());
+            return super.visit(merge, context);
+        }
+
+        @Override
+        public <S> Void visit(Drop drop, S context) {
+            recordModifiedTable(drop.getName());
+            return super.visit(drop, context);
+        }
+
+        @Override
+        public <S> Void visit(Alter alter, S context) {
+            recordModifiedTable(alter.getTable());
+            return super.visit(alter, context);
+        }
+
+        @Override
+        public <S> Void visit(CreateTable createTable, S context) {
+            recordModifiedTable(createTable.getTable());
+            return super.visit(createTable, context);
+        }
+
+        private void recordModifiedTable(Table table) {
+            if (table != null && table.getFullyQualifiedName() != null && !table.getFullyQualifiedName().isBlank()) {
+                modifiedTables.add(table.getFullyQualifiedName());
             }
         }
 
@@ -614,6 +670,7 @@ final class StatementAnalyzer {
             }
             return new Metrics(
                     tables,
+                    modifiedTables,
                     resolvedColumns,
                     resolvedFunctions,
                     selectsAllColumns,

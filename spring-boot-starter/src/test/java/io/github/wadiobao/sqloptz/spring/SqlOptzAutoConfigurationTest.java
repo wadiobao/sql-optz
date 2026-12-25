@@ -88,6 +88,23 @@ class SqlOptzAutoConfigurationTest {
     }
 
     @Test
+    void registersFintechRulesAndAuditListenerFromProperties() {
+        try (AnnotationConfigApplicationContext ctx = createContext(
+                Map.of(
+                        "sql-optz.metadata.enabled", "false",
+                        "sql-optz.fintech.ledger-tables[0]", "ledger_entries",
+                        "sql-optz.fintech.pii-enabled", "true",
+                        "sql-optz.audit.enabled", "true"),
+                SampleDataSourceConfig.class)) {
+
+            RuleRegistry registry = ctx.getBean(RuleRegistry.class);
+            assertThat(registry.rules())
+                    .extracting(SqlRule::id)
+                    .contains("GUARD_LEDGER_APPEND_ONLY", "LINT_PII_COLUMN_ACCESS");
+        }
+    }
+
+    @Test
     void doesNotWrapWhenDisabled() {
         try (AnnotationConfigApplicationContext ctx = createContext(
                 Map.of("sql-optz.enabled", "false"),
