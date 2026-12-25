@@ -76,6 +76,17 @@ predicate (`WHERE 1 = 1`, `WHERE true`, `WHERE id = 1 OR 1 = 1`), including writ
 | `OBSERVE` / `SUGGEST` | Emits `ERROR` finding; statement runs |
 | `ENFORCE` | Throws `SqlGuardViolationException` (`SO001`) |
 
+### `GUARD_LEDGER_APPEND_ONLY` (`order = 40`)
+
+Enforces append-only immutability on configured financial ledger tables (e.g. `ledger_entries`).
+Allows `SELECT` and `INSERT`, while blocking `UPDATE`, `DELETE`, `TRUNCATE`, `MERGE`, `DROP`, and
+`ALTER` targeting ledger tables—including writes nested inside `WITH` CTEs.
+
+| Mode | Behaviour |
+|---|---|
+| `OBSERVE` / `SUGGEST` | Emits `ERROR` finding; statement runs |
+| `ENFORCE` | Throws `SqlGuardViolationException` (`SO001`) |
+
 ---
 
 ## Lint Rules
@@ -101,3 +112,17 @@ Flags functions wrapping a column in `WHERE` or `JOIN ON` predicates (for exampl
 the leading column of a B-tree index on the table. Skips reporting if the table already defines
 a matching PostgreSQL functional/expression index. Requires `SchemaMetadata` (automatically
 supplied by `JdbcMetadataExtractor` in `jdbc-proxy` and `spring-boot-starter`).
+
+### `LINT_PII_COLUMN_ACCESS` / `GUARD_PII_COLUMN_ACCESS` (`order = 140` / `45`)
+
+Detects access to sensitive PII / financial columns (`ssn`, `national_id`, `cccd`, `tax_id`,
+`card_number`, `pan`, `cvv`, `bank_account`, `iban`, `password_hash`, `*_secret`, `*_token`, or
+custom wildcard patterns). When `SchemaMetadata` is present, also flags `SELECT *` on any table
+containing a PII column. Defaults to advisory `LINT` (`WARN`); can be configured in strict
+blocking `GUARD` mode via `PiiColumnAccessRule.strict(...)` or `sql-optz.fintech.pii-blocking=true`.
+
+### `EXPLAIN_SEQ_SCAN` (Async `EXPLAIN (FORMAT JSON)`, `Severity.WARN`)
+
+Emitted asynchronously by `AsyncExplainAnalyzer` when PostgreSQL's planner estimates a `Seq Scan`
+with `Plan Rows >= minRowsThreshold` (default `1000`). Uses planner-only `EXPLAIN (FORMAT JSON)`
+(and `GENERIC_PLAN` on PostgreSQL 16+), never `EXPLAIN ANALYZE`.

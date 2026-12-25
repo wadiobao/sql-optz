@@ -1,0 +1,35 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/fintech_demo
+    username: app_user
+    password: app_password
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+
+sql-optz:
+  enabled: true
+  default-mode: ENFORCE
+  strict-semicolon: true
+  lint:
+    large-offset: 1000
+  metadata:
+    enabled: true
+    cache-ttl: 5m
+  explain:
+    enabled: true
+    max-concurrency: 2
+    sample-rate: 1.0
+    max-per-minute: 60
+    min-rows-threshold: 1000
+  fintech:
+    ledger-tables:
+      - ledger_entries
+    pii-enabled: true
+    pii-blocking: false
+  audit:
+    enabled: true
+    min-severity: WARN
