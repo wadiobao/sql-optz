@@ -30,7 +30,7 @@ Thư viện bảo vệ SQL theo nguyên tắc **fail-closed**, kiểm tra anti-p
 <dependency>
   <groupId>com.github.wadiobao.sql-optz</groupId>
   <artifactId>sql-optz-spring-boot-starter</artifactId>
-  <version>main-SNAPSHOT</version>
+  <version>v0.1.0</version>
 </dependency>
 ```
 

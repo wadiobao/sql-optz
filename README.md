@@ -32,7 +32,7 @@ Add the JitPack repository and `sql-optz-spring-boot-starter` dependency:
 <dependency>
   <groupId>com.github.wadiobao.sql-optz</groupId>
   <artifactId>sql-optz-spring-boot-starter</artifactId>
-  <version>main-SNAPSHOT</version>
+  <version>v0.1.0</version>
 </dependency>
 ```
 
