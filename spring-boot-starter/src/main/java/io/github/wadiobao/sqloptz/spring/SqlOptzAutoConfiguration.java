@@ -2,11 +2,13 @@ package io.github.wadiobao.sqloptz.spring;
 
 import io.github.wadiobao.sqloptz.api.SqlGuardListener;
 import io.github.wadiobao.sqloptz.api.SqlRule;
+import io.github.wadiobao.sqloptz.api.explain.ExplainMetrics;
 import io.github.wadiobao.sqloptz.engine.FindingPublisher;
 import io.github.wadiobao.sqloptz.engine.ModeResolver;
 import io.github.wadiobao.sqloptz.engine.RuleRegistry;
 import io.github.wadiobao.sqloptz.internal.parse.ParserConfig;
 import io.github.wadiobao.sqloptz.internal.parse.SqlParser;
+import io.github.wadiobao.sqloptz.metrics.MicrometerSqlOptzMetrics;
 import io.github.wadiobao.sqloptz.rule.guard.MultiStatementRule;
 import io.github.wadiobao.sqloptz.rule.guard.ReadOnlyGuardRule;
 import io.github.wadiobao.sqloptz.rule.guard.WriteWithoutWhereRule;
@@ -14,6 +16,7 @@ import io.github.wadiobao.sqloptz.rule.lint.FunctionOnIndexedColumnRule;
 import io.github.wadiobao.sqloptz.rule.lint.LargeOffsetRule;
 import io.github.wadiobao.sqloptz.rule.lint.LeadingWildcardRule;
 import io.github.wadiobao.sqloptz.rule.lint.SelectStarRule;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,17 +24,20 @@ import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
 /**
  * Spring Boot auto-configuration for {@code sql-optz}.
  *
  * <p>Automatically registers {@link SqlParser}, {@link RuleRegistry} (merging built-in rules with
- * any user-defined {@link SqlRule} beans), {@link ModeResolver}, {@link FindingPublisher}, and a
+ * any user-defined {@link SqlRule} beans), {@link ModeResolver}, {@link FindingPublisher},
+ * optional Micrometer metrics when a {@link MeterRegistry} bean is present, and a
  * {@link SqlOptzDataSourceBeanPostProcessor} that wraps every {@link DataSource} bean.
  *
  * @since 0.1.0
@@ -96,13 +102,29 @@ public class SqlOptzAutoConfiguration {
             ObjectProvider<SqlParser> parserProvider,
             ObjectProvider<RuleRegistry> registryProvider,
             ObjectProvider<ModeResolver> modeResolverProvider,
-            ObjectProvider<FindingPublisher> publisherProvider) {
+            ObjectProvider<FindingPublisher> publisherProvider,
+            ObjectProvider<ExplainMetrics> explainMetricsProvider) {
         return new SqlOptzDataSourceBeanPostProcessor(
                 propertiesProvider,
                 parserProvider,
                 registryProvider,
                 modeResolverProvider,
-                publisherProvider);
+                publisherProvider,
+                explainMetricsProvider);
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(MeterRegistry.class)
+    static class MicrometerConfiguration {
+
+        @Bean
+        @ConditionalOnBean(MeterRegistry.class)
+        @ConditionalOnMissingBean
+        MicrometerSqlOptzMetrics sqlOptzMicrometerMetrics(MeterRegistry registry, SqlParser parser) {
+            MicrometerSqlOptzMetrics metrics = new MicrometerSqlOptzMetrics(registry);
+            metrics.bindParserCache(parser);
+            return metrics;
+        }
     }
 
     private static void register(Map<String, SqlRule> byId, SqlRule rule) {

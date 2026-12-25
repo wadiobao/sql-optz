@@ -2,6 +2,7 @@ package io.github.wadiobao.sqloptz.spring;
 
 import io.github.wadiobao.sqloptz.api.Mode;
 import io.github.wadiobao.sqloptz.api.Severity;
+import io.github.wadiobao.sqloptz.api.explain.ExplainConfig;
 import io.github.wadiobao.sqloptz.jdbc.metadata.JdbcMetadataExtractor;
 import io.github.wadiobao.sqloptz.rule.lint.LargeOffsetRule;
 import java.time.Duration;
@@ -46,6 +47,9 @@ public class SqlOptzProperties {
 
     /** Schema metadata extraction and caching settings. */
     private Metadata metadata = new Metadata();
+
+    /** Asynchronous EXPLAIN (FORMAT JSON) settings. */
+    private Explain explain = new Explain();
 
     public boolean isEnabled() {
         return enabled;
@@ -127,6 +131,14 @@ public class SqlOptzProperties {
         this.metadata = metadata;
     }
 
+    public Explain getExplain() {
+        return explain;
+    }
+
+    public void setExplain(Explain explain) {
+        this.explain = explain;
+    }
+
     public static class Lint {
 
         /** Maximum {@code OFFSET} allowed before {@code LINT_LARGE_OFFSET} warns. */
@@ -174,6 +186,86 @@ public class SqlOptzProperties {
 
         public void setMaxCacheSize(long maxCacheSize) {
             this.maxCacheSize = maxCacheSize;
+        }
+    }
+
+    public static class Explain {
+
+        private static final ExplainConfig DEFAULTS = ExplainConfig.defaults();
+
+        private boolean enabled = DEFAULTS.enabled();
+        private int maxConcurrency = DEFAULTS.maxConcurrency();
+        private double sampleRate = DEFAULTS.sampleRate();
+        private int maxPerMinute = DEFAULTS.maxPerMinute();
+        private Duration dedupeTtl = DEFAULTS.dedupeTtl();
+        private long minRowsThreshold = DEFAULTS.minRowsThreshold();
+        private Duration statementTimeout = DEFAULTS.statementTimeout();
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getMaxConcurrency() {
+            return maxConcurrency;
+        }
+
+        public void setMaxConcurrency(int maxConcurrency) {
+            this.maxConcurrency = maxConcurrency;
+        }
+
+        public double getSampleRate() {
+            return sampleRate;
+        }
+
+        public void setSampleRate(double sampleRate) {
+            this.sampleRate = sampleRate;
+        }
+
+        public int getMaxPerMinute() {
+            return maxPerMinute;
+        }
+
+        public void setMaxPerMinute(int maxPerMinute) {
+            this.maxPerMinute = maxPerMinute;
+        }
+
+        public Duration getDedupeTtl() {
+            return dedupeTtl;
+        }
+
+        public void setDedupeTtl(Duration dedupeTtl) {
+            this.dedupeTtl = dedupeTtl;
+        }
+
+        public long getMinRowsThreshold() {
+            return minRowsThreshold;
+        }
+
+        public void setMinRowsThreshold(long minRowsThreshold) {
+            this.minRowsThreshold = minRowsThreshold;
+        }
+
+        public Duration getStatementTimeout() {
+            return statementTimeout;
+        }
+
+        public void setStatementTimeout(Duration statementTimeout) {
+            this.statementTimeout = statementTimeout;
+        }
+
+        public ExplainConfig toExplainConfig() {
+            return new ExplainConfig(
+                    enabled,
+                    maxConcurrency,
+                    sampleRate,
+                    maxPerMinute,
+                    dedupeTtl,
+                    minRowsThreshold,
+                    statementTimeout);
         }
     }
 }

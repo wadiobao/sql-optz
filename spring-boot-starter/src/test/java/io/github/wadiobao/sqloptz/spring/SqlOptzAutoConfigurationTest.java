@@ -10,6 +10,9 @@ import io.github.wadiobao.sqloptz.api.SqlRule;
 import io.github.wadiobao.sqloptz.engine.ModeResolver;
 import io.github.wadiobao.sqloptz.engine.RuleRegistry;
 import io.github.wadiobao.sqloptz.jdbc.proxy.SmartDataSourceProxy;
+import io.github.wadiobao.sqloptz.metrics.MicrometerSqlOptzMetrics;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.lang.reflect.Proxy;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -61,6 +64,22 @@ class SqlOptzAutoConfigurationTest {
     }
 
     @Test
+    void wiresMicrometerMetricsAndExplainWhenMeterRegistryPresent() {
+        try (AnnotationConfigApplicationContext ctx = createContext(
+                Map.of(
+                        "sql-optz.metadata.enabled", "false",
+                        "sql-optz.explain.enabled", "true"),
+                SampleDataSourceConfig.class,
+                MetricsConfig.class)) {
+
+            assertThat(ctx.getBean(DataSource.class)).isInstanceOf(SmartDataSourceProxy.class);
+            assertThat(ctx.getBean(MicrometerSqlOptzMetrics.class)).isNotNull();
+            MeterRegistry registry = ctx.getBean(MeterRegistry.class);
+            assertThat(registry.find("sqloptz.parser.cache.hits").functionCounter()).isNotNull();
+        }
+    }
+
+    @Test
     void doesNotWrapWhenDisabled() {
         try (AnnotationConfigApplicationContext ctx = createContext(
                 Map.of("sql-optz.enabled", "false"),
@@ -74,10 +93,11 @@ class SqlOptzAutoConfigurationTest {
     private static AnnotationConfigApplicationContext createContext(Map<String, Object> props, Class<?>... configs) {
         AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
         ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", props));
-        ctx.register(SqlOptzAutoConfiguration.class);
+        // Register user configurations before auto-configuration, matching Spring Boot's order.
         for (Class<?> cfg : configs) {
             ctx.register(cfg);
         }
+        ctx.register(SqlOptzAutoConfiguration.class);
         ctx.refresh();
         return ctx;
     }
@@ -90,6 +110,14 @@ class SqlOptzAutoConfigurationTest {
                     getClass().getClassLoader(),
                     new Class<?>[] {DataSource.class},
                     (p, m, a) -> null);
+        }
+    }
+
+    @Configuration
+    static class MetricsConfig {
+        @Bean
+        MeterRegistry meterRegistry() {
+            return new SimpleMeterRegistry();
         }
     }
 
