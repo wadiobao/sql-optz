@@ -32,6 +32,14 @@ sql-optz:
   metadata:
     enabled: true
     cache-ttl: 5m
+  explain:
+    enabled: true              # Async EXPLAIN (FORMAT JSON) only — never ANALYZE
+    max-concurrency: 2
+    sample-rate: 0.1
+    max-per-minute: 30
+    dedupe-ttl: 10m
+    min-rows-threshold: 1000
+    statement-timeout: 500ms
 ```
 
 Every Spring-managed `DataSource` bean is automatically wrapped with `SmartDataSourceProxy` and paired with a cached `JdbcMetadataExtractor`. Custom `SqlRule` and `SqlGuardListener` beans are picked up automatically.
@@ -79,5 +87,5 @@ Requires Java 17+:
 - [x] **Phase 1**: Multi-module Maven setup, JSqlParser + Caffeine cache, fail-closed `RuleEngine`, Testcontainers + GitHub Actions CI
 - [x] **Phase 2**: Read-only guard, multi-statement guard, `UPDATE`/`DELETE` without `WHERE`, table/column allow-list, basic lint rules (`SELECT *`, `LIKE '%x'`, large `OFFSET`), bypass test suite & security docs
 - [x] **Phase 3**: `SchemaMetadata` + PostgreSQL `JdbcMetadataExtractor`, `LINT_FUNCTION_ON_INDEXED_COLUMN`, `ParamHints`, `SmartDataSourceProxy`, Spring Boot starter & comparison table
-- [ ] **Phase 4**: Async `EXPLAIN (FORMAT JSON)` analyzer & Micrometer metrics
+- [x] **Phase 4**: Async `EXPLAIN (FORMAT JSON)` analyzer (`Semaphore`, dedupe, sampling, rate-limit, PG 16+ `GENERIC_PLAN`) & Micrometer metrics
 - [ ] **Phase 5**: Safe SQL rewrite, differential/property/mutation tests, JMH benchmarks, fintech rule pack, release
